@@ -94,6 +94,8 @@ Our **implicit GEMM** kernel ([generated.py](src/gpu_bootstrap/generated.py)) re
 2. Load the matching `(BN, K)` tile of the fixed sample features $\Phi_{\text{tile}}$ once and reuse it across all `BB` replicates in the tile.
 3. Multiply $W_{\text{tile}} \Phi_{\text{tile}}$ on Tensor Cores, accumulate into $T$, and discard $W_{\text{tile}}$ before advancing to the next tile along $n$.
 
+![Step 4 animation: implicit GEMM generates weight tiles on chip for Tensor Cores without writing W to HBM](docs/figures/implicit-gemm-animation.gif)
+
 **The same kernel serves every weighted-sum statistic; the statistic is an input ($\Phi$ and $g$), not a new kernel.** Only the distribution of $W$ and the columns of $\Phi$ change across problem classes:
 
 - **Resampling and variance estimation:** `scheme="poisson"`, `scheme="rademacher"`, and Rao–Wu stratified survey weights are implemented today; Bayesian ($\mathrm{Exponential}(1)$) and clustered/block weights fit the same interface.
