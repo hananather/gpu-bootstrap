@@ -15,11 +15,12 @@
 void rao_wu_philox(const double* y, const int64_t* offset, const double* scale, int64_t H,
                    int64_t B, int64_t start, uint32_t k0, uint32_t k1, int64_t record,
                    int threads, double* out, uint32_t* index) {
-#ifndef _OPENMP
+  int64_t draws = offset[H] - H;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#else
   (void)threads;
 #endif
-  int64_t draws = offset[H] - H;
-#pragma omp parallel for schedule(static) num_threads(threads)
   for (int64_t b = 0; b < B; ++b) {
     uint32_t replicate = (uint32_t)(start + b);
     double acc = 0.0;
@@ -74,11 +75,12 @@ static void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
 void rao_wu_philox_simd(const double* y, const int64_t* offset, const double* scale, int64_t H,
                         int64_t B, int64_t start, uint32_t k0, uint32_t k1, int64_t record,
                         int threads, double* out, uint32_t* index) {
-#ifndef _OPENMP
+  int64_t draws = offset[H] - H;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#else
   (void)threads;
 #endif
-  int64_t draws = offset[H] - H;
-#pragma omp parallel for schedule(static) num_threads(threads)
   for (int64_t b = 0; b < B; ++b) {
     uint32_t replicate = (uint32_t)(start + b);
     double acc = 0.0;

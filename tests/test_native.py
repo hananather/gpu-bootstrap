@@ -44,25 +44,29 @@ def test_cuda_poisson_thresholds_match_exact_python_cdf():
 def test_cpu_c_sources_compile_cleanly_with_strict_warnings():
     root = _native.csrc_dir()
     compiler = os.environ.get("CC", "cc")
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "libtest.so"
-        cmd = [
-            compiler,
-            "-O3",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-shared",
-            "-fPIC",
-            f"-I{root / 'include'}",
-            str(root / "cpu/rao_wu.c"),
-            str(root / "cpu/iid.c"),
-            str(root / "cpu/module.c"),
-            "-o",
-            str(out),
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        assert res.returncode == 0, f"Strict C compile failed:\n{res.stderr}"
+    info = _native.cpu_kernel_info()
+    omp_flags = [["-fopenmp"], []] if info["openmp"] else [[]]
+    for extra in omp_flags:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "libtest.so"
+            cmd = [
+                compiler,
+                "-O3",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                *extra,
+                "-shared",
+                "-fPIC",
+                f"-I{root / 'include'}",
+                str(root / "cpu/rao_wu.c"),
+                str(root / "cpu/iid.c"),
+                str(root / "cpu/module.c"),
+                "-o",
+                str(out),
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            assert res.returncode == 0, f"Strict C compile ({extra}) failed:\n{res.stderr}"
 
 
 def test_cpu_kernel_info_reports_loaded_library():

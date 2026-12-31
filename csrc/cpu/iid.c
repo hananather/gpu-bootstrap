@@ -41,12 +41,13 @@ static void scalar_from(uint32_t q, uint32_t n, uint32_t replicate, uint32_t r,
 void iid_moments(const float* F, int64_t R, int64_t n, int64_t C, int64_t B, int64_t start,
                  uint32_t k0, uint32_t k1, int64_t record, int threads, double* out,
                  uint32_t* index) {
-#ifndef _OPENMP
-  (void)threads;
-#endif
   int64_t K = C == 2 ? 5 : 1;
   uint32_t threshold = (0u - (uint32_t)n) % (uint32_t)n;
+#ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads)
+#else
+  (void)threads;
+#endif
   for (int64_t k = 0; k < R * B; ++k) {
     int64_t r = k / B;
     int64_t b = k % B;
@@ -118,13 +119,14 @@ static void gather_moments(double lane[5][PHILOX_SIMD_LANES], const float* f, in
 void iid_moments_simd(const float* F, int64_t R, int64_t n, int64_t C, int64_t B,
                       int64_t start, uint32_t k0, uint32_t k1, int64_t record, int threads,
                       double* out, uint32_t* index) {
-#ifndef _OPENMP
-  (void)threads;
-#endif
   int64_t K = C == 2 ? 5 : 1;
   uint32_t m = (uint32_t)n;
   uint32_t threshold = (0u - m) % m;
+#ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads)
+#else
+  (void)threads;
+#endif
   for (int64_t k = 0; k < R * B; ++k) {
     int64_t r = k / B;
     int64_t b = k % B;
