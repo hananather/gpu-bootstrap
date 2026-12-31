@@ -19,56 +19,6 @@
 \begin{tikzpicture}[
     >=Stealth,
     font=\sffamily,
-    datacell/.style={
-        draw=slateEdge,
-        fill=slateFill,
-        rounded corners=3pt,
-        line width=0.95pt,
-        minimum width=1.20cm,
-        minimum height=0.72cm,
-        text=ink,
-        font=\sffamily\bfseries\normalsize
-    },
-    copycell/.style={
-        draw=roseEdge,
-        fill=roseFill,
-        rounded corners=3pt,
-        line width=1.0pt,
-        minimum width=1.20cm,
-        minimum height=0.72cm,
-        text=ink,
-        font=\sffamily\bfseries\normalsize
-    },
-    wcell0/.style={
-        draw=skyEdge!55,
-        fill=white,
-        rounded corners=3pt,
-        line width=0.95pt,
-        minimum width=1.20cm,
-        minimum height=0.72cm,
-        text=muted,
-        font=\sffamily\bfseries\normalsize
-    },
-    wcell1/.style={
-        draw=skyEdge,
-        fill=skyFill,
-        rounded corners=3pt,
-        line width=1.0pt,
-        minimum width=1.20cm,
-        minimum height=0.72cm,
-        text=ink,
-        font=\sffamily\bfseries\normalsize
-    },
-    wcell3/.style={
-        draw=skyEdge,
-        fill=skyMid,
-        rounded corners=3pt,
-        line width=1.15pt,
-        minimum width=1.20cm,
-        minimum height=0.72cm,
-        text=ink,
-        font=\sffamily\bfseries\normalsize
-    },
     badge/.style={
         rounded corners=5pt,
         line width=1.1pt,
@@ -82,44 +32,51 @@
     }
 ]
 
+% Helper dimensions for contiguous CS arrays (4 joined cells, zero gap!)
+\def\cw{1.35}
+\def\ch{0.72}
+
 % ============================================================
 % LEFT PANEL: Step 1 - Random index gather
 % ============================================================
 \draw[rounded corners=10pt, draw=roseEdge, line width=1.15pt, fill=roseFill!25]
-    (-0.55, -2.35) rectangle (6.25, 5.25);
+    (-0.55, -2.35) rectangle (6.25, 5.40);
 
-\node[font=\sffamily\bfseries\normalsize, text=ink] at (2.85, 4.75)
+\node[font=\sffamily\bfseries\normalsize, text=ink] at (2.85, 4.92)
     {Step 1: Random index gather};
-\node[font=\sffamily\footnotesize, text=muted] at (2.85, 4.30)
-    {draw indices $[2,\; 2,\; 4,\; 2]$ and copy values};
+\node[font=\sffamily\footnotesize, text=muted] at (2.85, 4.48)
+    {sample indices $[2,\; 2,\; 4,\; 2]$ with replacement};
 
-% Fixed sample row (left)
-\node[font=\sffamily\scriptsize, text=muted] at (0.75, 3.72) {$x_1$};
-\node[font=\sffamily\scriptsize, text=muted] at (2.15, 3.72) {$x_2$};
-\node[font=\sffamily\scriptsize, text=muted] at (3.55, 3.72) {$x_3$};
-\node[font=\sffamily\scriptsize, text=muted] at (4.95, 3.72) {$x_4$};
+% Contiguous CS array: data[1..4] (x from 0.15 to 5.55, center 2.85)
+\fill[slateFill] (0.15, 2.79) rectangle (5.55, 3.51);
+\draw[slateEdge, line width=1.05pt] (0.15, 2.79) rectangle (5.55, 3.51);
+\foreach \k in {1,2,3} {
+    \draw[slateEdge, line width=0.9pt] ({0.15 + \k*\cw}, 2.79) -- ({0.15 + \k*\cw}, 3.51);
+}
+\foreach \i/\v in {0/10, 1/14, 2/12, 3/20} {
+    \pgfmathsetmacro{\cx}{0.15 + (\i + 0.5)*\cw}
+    \node[font=\ttfamily\scriptsize, text=muted] at (\cx, 3.75) {[\the\numexpr\i+1\relax]};
+    \node[font=\sffamily\bfseries\normalsize, text=ink] at (\cx, 3.15) {\v};
+}
+\node[font=\ttfamily\scriptsize, text=muted, anchor=west] at (0.15, 4.06) {data[1..4]};
 
-\node[datacell] (L1) at (0.75, 3.15) {10};
-\node[datacell] (L2) at (2.15, 3.15) {14};
-\node[datacell] (L3) at (3.55, 3.15) {12};
-\node[datacell] (L4) at (4.95, 3.15) {20};
+% Contiguous CS array: copied replicate buffer (y from 0.64 to 1.36)
+\fill[roseFill] (0.15, 0.64) rectangle (5.55, 1.36);
+\draw[roseEdge, line width=1.05pt] (0.15, 0.64) rectangle (5.55, 1.36);
+\foreach \k in {1,2,3} {
+    \draw[roseEdge, line width=0.9pt] ({0.15 + \k*\cw}, 0.64) -- ({0.15 + \k*\cw}, 1.36);
+}
+\foreach \i/\v/\j in {0/14/2, 1/14/2, 2/20/4, 3/14/2} {
+    \pgfmathsetmacro{\cx}{0.15 + (\i + 0.5)*\cw}
+    \node[font=\sffamily\bfseries\normalsize, text=ink] at (\cx, 1.00) {\v};
+    \node[font=\ttfamily\scriptsize, text=muted] at (\cx, 0.38) {data[\j]};
+}
 
-% Copied replicate array (left)
-\node[copycell] (C1) at (0.75, 1.00) {14};
-\node[copycell] (C2) at (2.15, 1.00) {14};
-\node[copycell] (C3) at (3.55, 1.00) {20};
-\node[copycell] (C4) at (4.95, 1.00) {14};
-
-\node[font=\sffamily\scriptsize, text=muted] at (0.75, 0.40) {$j_1{=}2$};
-\node[font=\sffamily\scriptsize, text=muted] at (2.15, 0.40) {$j_2{=}2$};
-\node[font=\sffamily\scriptsize, text=muted] at (3.55, 0.40) {$j_3{=}4$};
-\node[font=\sffamily\scriptsize, text=muted] at (4.95, 0.40) {$j_4{=}2$};
-
-% Scattered coral arrows (L2 -> C1, C2, C4; L4 -> C3)
-\draw[->, line width=1.25pt, draw=roseEdge] (L2.south) .. controls +(0,-0.6) and +(0,0.6) .. (C1.north);
-\draw[->, line width=1.25pt, draw=roseEdge] (L2.south) -- (C2.north);
-\draw[->, line width=1.25pt, draw=roseEdge] (L4.south) .. controls +(0,-0.6) and +(0,0.6) .. (C3.north);
-\draw[->, line width=1.25pt, draw=roseEdge] (L2.south) .. controls +(0.45,-0.8) and +(-0.45,0.7) .. (C4.north);
+% Scattered coral arrows from bottom edge of data[2] and data[4]
+\draw[->, line width=1.25pt, draw=roseEdge] (2.175, 2.79) .. controls +(0,-0.55) and +(0,0.55) .. (0.825, 1.38);
+\draw[->, line width=1.25pt, draw=roseEdge] (2.175, 2.79) -- (2.175, 1.38);
+\draw[->, line width=1.25pt, draw=roseEdge] (4.875, 2.79) .. controls +(0,-0.55) and +(0,0.55) .. (3.525, 1.38);
+\draw[->, line width=1.25pt, draw=roseEdge] (2.175, 2.79) .. controls +(0.45,-0.75) and +(-0.45,0.65) .. (4.875, 1.38);
 
 % Sum equation (left)
 \node[font=\sffamily\small, text=ink] at (2.85, -0.35)
@@ -141,38 +98,44 @@
 % RIGHT PANEL: Step 2 - Resampling weights
 % ============================================================
 \draw[rounded corners=10pt, draw=skyEdge, line width=1.15pt, fill=skyFill!25]
-    (8.25, -2.35) rectangle (15.05, 5.25);
+    (8.25, -2.35) rectangle (15.05, 5.40);
 
-\node[font=\sffamily\bfseries\normalsize, text=ink] at (11.65, 4.75)
+\node[font=\sffamily\bfseries\normalsize, text=ink] at (11.65, 4.92)
     {Step 2: Resampling weights};
-\node[font=\sffamily\footnotesize, text=muted] at (11.65, 4.30)
-    {count draws per unit: $w_1 = [0,\; 3,\; 0,\; 1]$};
+\node[font=\sffamily\footnotesize, text=muted] at (11.65, 4.48)
+    {count draws per slot: $w_1 = [0,\; 3,\; 0,\; 1]$};
 
-% Fixed sample row (right)
-\node[font=\sffamily\scriptsize, text=muted] at (9.55, 3.72) {$x_1$};
-\node[font=\sffamily\scriptsize, text=muted] at (10.95, 3.72) {$x_2$};
-\node[font=\sffamily\scriptsize, text=muted] at (12.35, 3.72) {$x_3$};
-\node[font=\sffamily\scriptsize, text=muted] at (13.75, 3.72) {$x_4$};
+% Contiguous CS array: data[1..4] (x from 8.95 to 14.35, center 11.65)
+\fill[slateFill] (8.95, 2.79) rectangle (14.35, 3.51);
+\draw[slateEdge, line width=1.05pt] (8.95, 2.79) rectangle (14.35, 3.51);
+\foreach \k in {1,2,3} {
+    \draw[slateEdge, line width=0.9pt] ({8.95 + \k*\cw}, 2.79) -- ({8.95 + \k*\cw}, 3.51);
+}
+\foreach \i/\v in {0/10, 1/14, 2/12, 3/20} {
+    \pgfmathsetmacro{\cx}{8.95 + (\i + 0.5)*\cw}
+    \node[font=\ttfamily\scriptsize, text=muted] at (\cx, 3.75) {[\the\numexpr\i+1\relax]};
+    \node[font=\sffamily\bfseries\normalsize, text=ink] at (\cx, 3.15) {\v};
+}
+\node[font=\ttfamily\scriptsize, text=muted, anchor=west] at (8.95, 4.06) {data[1..4]};
 
-\node[datacell] (R1) at (9.55, 3.15) {10};
-\node[datacell] (R2) at (10.95, 3.15) {14};
-\node[datacell] (R3) at (12.35, 3.15) {12};
-\node[datacell] (R4) at (13.75, 3.15) {20};
+% Contiguous CS array: resampling weights w[1..4]
+\fill[white]   (8.95, 0.64) rectangle (10.30, 1.36);
+\fill[skyMid]  (10.30, 0.64) rectangle (11.65, 1.36);
+\fill[white]   (11.65, 0.64) rectangle (13.00, 1.36);
+\fill[skyFill] (13.00, 0.64) rectangle (14.35, 1.36);
+\draw[skyEdge, line width=1.05pt] (8.95, 0.64) rectangle (14.35, 1.36);
+\foreach \k in {1,2,3} {
+    \draw[skyEdge, line width=0.9pt] ({8.95 + \k*\cw}, 0.64) -- ({8.95 + \k*\cw}, 1.36);
+}
+\node[font=\sffamily\bfseries\normalsize, text=muted] at (9.625, 1.00) {0};
+\node[font=\sffamily\bfseries\normalsize, text=ink]   at (10.975, 1.00) {3};
+\node[font=\sffamily\bfseries\normalsize, text=muted] at (12.325, 1.00) {0};
+\node[font=\sffamily\bfseries\normalsize, text=ink]   at (13.675, 1.00) {1};
 
-% Weight row (right)
-\node[wcell0] (W1) at (9.55, 1.00) {0};
-\node[wcell3] (W2) at (10.95, 1.00) {3};
-\node[wcell0] (W3) at (12.35, 1.00) {0};
-\node[wcell1] (W4) at (13.75, 1.00) {1};
-
-\node[font=\sffamily\scriptsize, text=muted] at (9.55, 0.40) {$w_{11}$};
-\node[font=\sffamily\scriptsize, text=muted] at (10.95, 0.40) {$w_{12}$};
-\node[font=\sffamily\scriptsize, text=muted] at (12.35, 0.40) {$w_{13}$};
-\node[font=\sffamily\scriptsize, text=muted] at (13.75, 0.40) {$w_{14}$};
-
-% Clean parallel vertical arrows (1-to-1 sequential!)
-\foreach \i in {1,2,3,4} {
-    \draw[->, line width=1.25pt, draw=skyEdge] (R\i.south) -- (W\i.north)
+\foreach \i in {0,1,2,3} {
+    \pgfmathsetmacro{\cx}{8.95 + (\i + 0.5)*\cw}
+    \node[font=\ttfamily\scriptsize, text=muted] at (\cx, 0.38) {w[\the\numexpr\i+1\relax]};
+    \draw[->, line width=1.25pt, draw=skyEdge] (\cx, 2.79) -- (\cx, 1.38)
         node[midway, right=3pt, font=\sffamily\scriptsize, text=muted] {$\times$};
 }
 
