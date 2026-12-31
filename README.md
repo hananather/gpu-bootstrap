@@ -264,16 +264,22 @@ print(f"Exact HT var: {sample.exact_variance:.2f} | Bootstrap var: {devs.var(ddo
 
 ## 8. Repository Layout and Further Reading
 
-- **[docs/roofline-guide.md](docs/roofline-guide.md)**: *Which algorithms gain on a GPU, and how to tell*, a primary-source-cited, 9-question quantitative checklist (Little's law, Brent's bound, roofline ridge points, Tensor Core formats, warp divergence, memory coalescing, PCIe/launch costs, Amdahl's law, instruction issue) applied step-by-step to the bootstrap.
+- **[csrc/](csrc)**: Native kernel sources compiled via [setup.py](setup.py) (CPU extension) and loaded cleanly via [_native.py](src/gpu_bootstrap/_native.py) (CUDA/Metal).
+  - [csrc/include/](csrc/include): Shared headers [philox_cpu.h](csrc/include/philox_cpu.h) (Philox4x32-10, AVX-512 16-wide SIMD blocks, Lemire rejection) and [philox_cuda.cuh](csrc/include/philox_cuda.cuh) (device Philox4x32-10 and warp shuffle reduction).
+  - [csrc/cpu/](csrc/cpu): OpenMP + AVX-512 C kernels ([rao_wu.c](csrc/cpu/rao_wu.c), [iid.c](csrc/cpu/iid.c), [module.c](csrc/cpu/module.c)).
+  - [csrc/cuda/](csrc/cuda): CUDA kernels ([rao_wu.cu](csrc/cuda/rao_wu.cu), [iid.cu](csrc/cuda/iid.cu)).
+  - [csrc/metal/](csrc/metal): Apple Silicon Metal compute shader ([rao_wu.metal](csrc/metal/rao_wu.metal)).
 - **[src/gpu_bootstrap/](src/gpu_bootstrap)**
   - [generated.py](src/gpu_bootstrap/generated.py): Implicit GEMM Triton kernel for matrix-free weighted sums ($T = W\Phi$) + bit-identical NumPy CPU twin (`poisson` & `rademacher`, scaled fp16 split, 2D Philox counters, Neumaier/`fp64` accumulation).
+  - [_native.py](src/gpu_bootstrap/_native.py): Native extension loader and shader reader for `csrc/`.
+  - [kernels.py](src/gpu_bootstrap/kernels.py): Thin Python wrappers for the Rao–Wu C/Metal/CUDA kernels and CUDA Graph `ResidentLaunch`.
   - [philox.py](src/gpu_bootstrap/philox.py) & [seeds.py](src/gpu_bootstrap/seeds.py): Verified Philox4x32-r (Random123 known-answer vectors), Lemire rejection, and deterministic PCG64 streams.
   - [survey.py](src/gpu_bootstrap/survey.py): Stratified Rao–Wu bootstrap and one-product batched WLS refits.
   - [iid.py](src/gpu_bootstrap/iid.py): I.I.D. correlation/mean bootstrap, jackknife, standard/percentile/BCa intervals, and coverage pipelines.
-  - [kernels.py](src/gpu_bootstrap/kernels.py): Multi-backend fused index kernels (C/OpenMP/AVX-512, Apple Metal, CUDA/CuPy).
   - [ports.py](src/gpu_bootstrap/ports.py): Fair comparison ports across NumPy, PyTorch eager, `torch.compile`, CuPy, JAX, and SciPy.
+- **[docs/roofline-guide.md](docs/roofline-guide.md)**: *Which algorithms gain on a GPU, and how to tell*, a primary-source-cited, 9-question quantitative checklist (Little's law, Brent's bound, roofline ridge points, Tensor Core formats, warp divergence, memory coalescing, PCIe/launch costs, Amdahl's law, instruction issue) applied step-by-step to the bootstrap.
 - **[benchmarks/results/](benchmarks/results)**: Full raw H100, H200, and Apple M4 Pro CSV/JSON runs, SM90 SASS dumps, Inductor/XLA outputs, and Modal run logs.
-- **[tests/](tests)**: Bit-exactness, Random123 vectors, Lemire uniformity, scaling/counter/Neumaier regression tests, SciPy BCa agreement, and optional MPS/CUDA/Triton device tests.
+- **[tests/](tests)**: Bit-exactness, Random123 vectors, Lemire uniformity, strict `-Wall -Wextra -Werror` C build checks, scaling/counter/Neumaier regression tests, SciPy BCa agreement, and optional MPS/CUDA/Triton device tests.
 
 ## License
 

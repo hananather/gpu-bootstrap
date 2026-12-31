@@ -51,11 +51,8 @@ from typing import Any, NamedTuple
 
 import numpy as np
 from .kernels import (  # noqa: F401 (the kernels, re-exported)
-    CPU_KERNEL,
     CPU_VARIANTS,
-    CUDA_KERNEL,
     CUDA_VARIANTS,
-    METAL_KERNEL,
     KernelResult,
     ResidentLaunch,
     cpu_kernel_info,

@@ -41,19 +41,14 @@ References
 
 from __future__ import annotations
 
-import ctypes
-import hashlib
-import os
-import subprocess
 import sys
-import tempfile
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 
-from . import kernels, seeds
+from . import _native, kernels, seeds
 from . import survey as gb
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -395,236 +390,22 @@ class Moments(NamedTuple):
     indices: Any
 
 
-# CUDA: the survey kernels' philox, word and warp_sum, then the iid kernels.
-
-CUDA_SOURCE = (
-    kernels.CUDA_KERNEL[: kernels.CUDA_KERNEL.index("// Thread t of the T threads")]
-    + r"""
-// R datasets of n units with C float32 columns (C = 2: centred pairs; C = 1: one column).
-// K sums per replicate: x for one column; x, y, x^2, y^2, x y for pairs.
-
-// Lemire's rule for word w at place e of Philox block q of replicate b of dataset r.
-__device__ __forceinline__ unsigned lemire(unsigned w, unsigned q, unsigned e, unsigned b,
-                                           unsigned r, unsigned n, unsigned threshold,
-                                           uint2 key) {
-  unsigned long long product = (unsigned long long)w * n;
-  for (unsigned t = 1; (unsigned)product < threshold; ++t)  // Lemire's rejection: rare
-    product = (unsigned long long)word(philox(make_uint4(q, b, r, t), key), e) * n;
-  return (unsigned)(product >> 32);
-}
-
-// The retries of a rejected word, out of line: the unrolled kernel calls it for that word only.
-__device__ __noinline__ unsigned retry(unsigned q, unsigned e, unsigned b, unsigned r,
-                                       unsigned n, unsigned threshold, uint2 key) {
-  unsigned long long product;
-  unsigned t = 0;
-  do {
-    product = (unsigned long long)word(philox(make_uint4(q, b, r, ++t), key), e) * n;
-  } while ((unsigned)product < threshold);
-  return (unsigned)(product >> 32);
-}
-
-// Unit i's terms, added to the K sums.
-template <int C>
-__device__ __forceinline__ void add(float* s, const float* f, unsigned i) {
-  if constexpr (C == 1) {
-    s[0] += f[i];
-  } else {
-    float2 v = reinterpret_cast<const float2*>(f)[i];
-    s[0] += v.x;
-    s[1] += v.y;
-    s[2] += v.x * v.x;
-    s[3] += v.y * v.y;
-    s[4] += v.x * v.y;
-  }
-}
-
-// One warp per replicate (r, b), 8 replicates of dataset r per block of 256 threads; the 32
-// lanes stride over the Philox blocks. SHARED: the block first copies dataset r into shared
-// memory. UNROLLED: the 4 words of a block in straight-line code, the retry out of line.
-// out[(r B + b) K + c] is sum c of replicate b. RECORD (the checks' kernels only): the draws
-// of the replicates b < record also go to index.
-template <int C, bool SHARED, bool UNROLLED, bool RECORD>
-__device__ __forceinline__ void multinomial(const float* F, unsigned n, unsigned B,
-                                            unsigned start, unsigned k0, unsigned k1,
-                                            unsigned record, float* out, unsigned* index) {
-  constexpr int K = C == 2 ? 5 : 1;
-  extern __shared__ float staged[];
-  unsigned r = blockIdx.y, lane = threadIdx.x % 32;
-  unsigned b = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-  const float* f = F + (size_t)r * n * C;
-  if (SHARED) {
-    for (unsigned k = threadIdx.x; k < C * n; k += blockDim.x) staged[k] = f[k];
-    __syncthreads();
-    f = staged;
-  }
-  if (b >= B) return;  // the whole warp leaves together
-  uint2 key = make_uint2(k0, k1);
-  unsigned replicate = start + b, threshold = (0u - n) % n;  // (2^32 - n) mod n
-  bool kept = RECORD && b < record;
-  unsigned* draws = index + ((size_t)r * record + b) * n;
-  float s[K] = {};
-  if (!UNROLLED) {
-    for (unsigned q = lane; 4 * q < n; q += 32) {
-      uint4 w = philox(make_uint4(q, replicate, r, 0u), key);
-      for (unsigned e = 0; e < 4 && 4 * q + e < n; ++e) {
-        unsigned i = lemire(word(w, e), q, e, replicate, r, n, threshold, key);
-        add<C>(s, f, i);
-        if (kept) draws[4 * q + e] = i;
-      }
-    }
-  } else {
-    unsigned blocks = n / 4;  // whole blocks of 4 draws
-    for (unsigned q = lane; q < blocks; q += 32) {
-      uint4 w = philox(make_uint4(q, replicate, r, 0u), key);
-      unsigned i[4] = {w.x, w.y, w.z, w.w};
-#pragma unroll
-      for (unsigned e = 0; e < 4; ++e) {
-        unsigned long long product = (unsigned long long)i[e] * n;
-        i[e] = (unsigned)(product >> 32);
-        if ((unsigned)product < threshold) i[e] = retry(q, e, replicate, r, n, threshold, key);
-      }
-#pragma unroll
-      for (unsigned e = 0; e < 4; ++e) add<C>(s, f, i[e]);
-      if (kept) {
-#pragma unroll
-        for (unsigned e = 0; e < 4; ++e) draws[4 * q + e] = i[e];
-      }
-    }
-    if (lane == blocks % 32 && 4 * blocks < n) {  // the last 1 to 3 draws, by the plain rule
-      uint4 w = philox(make_uint4(blocks, replicate, r, 0u), key);
-      for (unsigned e = 0; 4 * blocks + e < n; ++e) {
-        unsigned i = lemire(word(w, e), blocks, e, replicate, r, n, threshold, key);
-        add<C>(s, f, i);
-        if (kept) draws[4 * blocks + e] = i;
-      }
-    }
-  }
-#pragma unroll
-  for (int c = 0; c < K; ++c) {
-    float v = warp_sum(s[c]);
-    if (lane == 0) out[((size_t)r * B + b) * K + c] = v;
-  }
-}
-
-// floor(2^32 F(k)) for k = 0, ..., 11, with F the CDF of Poisson(1).
-__constant__ unsigned POISSON[12] = {POISSON_THRESHOLDS};
-
-// The thresholds at or below u when u passes the sixth (probability 6.0e-4), out of line.
-__device__ __noinline__ unsigned poisson_tail(unsigned u) {
-  unsigned w = 6;
-  while (w < 12 && u >= POISSON[w]) ++w;
-  return w;
-}
-
-// A Poisson(1) count from a uniform word u, by inversion: the thresholds at or below u. The
-// first 6 are compared without a branch, the rest in the rare tail.
-__device__ __forceinline__ float poisson1(unsigned u) {
-  unsigned w = 0;
-#pragma unroll
-  for (int k = 0; k < 6; ++k) w += u >= POISSON[k];
-  return (float)(u >= POISSON[5] ? poisson_tail(u) : w);
-}
-
-// One warp per 4 replicates 4 g, ..., 4 g + 3 of dataset r, 8 warps per block. The lanes read
-// the units in order, and one Philox call at (i, start / 4 + g, r, 0) gives the 4 weights of
-// unit i. out[(r B + b) K + c]: the total weight, then the K - 1 weighted sums.
-template <int C>
-__device__ __forceinline__ void poisson(const float* F, unsigned n, unsigned B, unsigned start,
-                                        unsigned k0, unsigned k1, float* out) {
-  constexpr int K = C == 2 ? 6 : 2;
-  unsigned r = blockIdx.y, lane = threadIdx.x % 32;
-  unsigned g = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-  if (4 * g >= B) return;
-  const float* f = F + (size_t)r * n * C;
-  uint2 key = make_uint2(k0, k1);
-  float s[4][K] = {};
-  for (unsigned i = lane; i < n; i += 32) {
-    uint4 u = philox(make_uint4(i, start / 4 + g, r, 0u), key);
-    float w[4] = {poisson1(u.x), poisson1(u.y), poisson1(u.z), poisson1(u.w)};
-    float t[K - 1];
-    if constexpr (C == 1) {
-      t[0] = f[i];
-    } else {
-      float2 v = reinterpret_cast<const float2*>(f)[i];
-      t[0] = v.x, t[1] = v.y, t[2] = v.x * v.x, t[3] = v.y * v.y, t[4] = v.x * v.y;
-    }
-#pragma unroll
-    for (int e = 0; e < 4; ++e) {
-      s[e][0] += w[e];
-#pragma unroll
-      for (int c = 1; c < K; ++c) s[e][c] += w[e] * t[c - 1];
-    }
-  }
-#pragma unroll
-  for (int e = 0; e < 4; ++e) {
-#pragma unroll
-    for (int c = 0; c < K; ++c) {
-      float v = warp_sum(s[e][c]);
-      if (lane == 0 && 4 * g + e < B) out[((size_t)r * B + 4 * g + e) * K + c] = v;
-    }
-  }
-}
-
-#define ENTRY(C, NAME, SHARED, UNROLLED, RECORD)                                            \
-  extern "C" __global__ void iid_##NAME(const float* F, unsigned n, unsigned B,             \
-                                        unsigned start, unsigned k0, unsigned k1,           \
-                                        unsigned record, float* out, unsigned* index) {     \
-    multinomial<C, SHARED, UNROLLED, RECORD>(F, n, B, start, k0, k1, record, out, index);   \
-  }
-#define MULTINOMIAL(C, NAME, SHARED, UNROLLED)                                              \
-  ENTRY(C, NAME, SHARED, UNROLLED, false) ENTRY(C, NAME##_record, SHARED, UNROLLED, true)
-MULTINOMIAL(2, pairs_plain_global, false, false)
-MULTINOMIAL(2, pairs_plain_shared, true, false)
-MULTINOMIAL(2, pairs_unrolled_global, false, true)
-MULTINOMIAL(2, pairs_unrolled_shared, true, true)
-MULTINOMIAL(1, mean_plain_global, false, false)
-MULTINOMIAL(1, mean_plain_shared, true, false)
-MULTINOMIAL(1, mean_unrolled_global, false, true)
-MULTINOMIAL(1, mean_unrolled_shared, true, true)
-
-#define POISSON_KERNEL(C, NAME)                                                             \
-  extern "C" __global__ void iid_##NAME(const float* F, unsigned n, unsigned B,             \
-                                        unsigned start, unsigned k0, unsigned k1,           \
-                                        float* out) {                                       \
-    poisson<C>(F, n, B, start, k0, k1, out);                                                \
-  }
-POISSON_KERNEL(2, pairs_poisson)
-POISSON_KERNEL(1, mean_poisson)
-""".replace("POISSON_THRESHOLDS", ", ".join(f"{t}u" for t in _poisson_thresholds()))
-)
-
-_compiled: dict[str, Any] = {}  # each kernel, compiled at its first use
+# Native CUDA kernels live in csrc/cuda/iid.cu (with shared csrc/include/philox_cuda.cuh).
 
 
 def cuda_kernel(name: str):
-    """The CuPy ``RawKernel`` of the function ``name`` of ``CUDA_SOURCE``."""
-
-    import cupy as cp
-
-    if name not in _compiled:
-        _compiled[name] = cp.RawKernel(CUDA_SOURCE, name)
-    return _compiled[name]
+    """Return the compiled CuPy RawKernel for ``name`` from csrc/cuda/iid.cu."""
+    return _native.load_cuda_kernel("cuda/iid.cu", name)
 
 
 def kernel_name(C: int, variant: str, shared: bool, record: bool = False) -> str:
-    """The function of ``CUDA_SOURCE`` for C columns, a variant, the place of the data, and
-    whether it records the draws."""
-
+    """Return the entry-point symbol in csrc/cuda/iid.cu for a kernel configuration."""
     place = "shared" if shared else "global"
     return f"iid_{'pairs' if C == 2 else 'mean'}_{variant}_{place}{'_record' if record else ''}"
 
 
 def launch(F, B: int, key, out, index, start=0, record=0, variant="plain", shared=None) -> str:
-    """Launch the multinomial kernel on device arrays; return the name of the function launched.
-
-    F is a float32 (R, n, C) CuPy array, ``out`` a float32 (R, B, K) one. The grid has
-    ceil(B / 8) x R blocks of 256 threads. ``shared=None`` stages each dataset in shared
-    memory when its 4 C n bytes fit the GPU's opt-in limit, and reads global memory otherwise.
-    ``record > 0`` launches the kernel that also writes the draws of the first ``record``
-    replicates; it computes the same sums as the kernel without it, bit for bit.
-    """
-
+    """Launch the multinomial kernel on device arrays; return the symbol launched."""
     R, n, C = F.shape
     size = 4 * C * n
     if shared is None:
@@ -640,14 +421,7 @@ def launch(F, B: int, key, out, index, start=0, record=0, variant="plain", share
 
 
 def moments_cuda(F, B: int, key, start=0, record=0, variant="plain", shared=None) -> Moments:
-    """The K sums of every replicate by the CUDA kernel, in float32, never writing the draws.
-
-    One warp per replicate: Philox, Lemire's rule, the gather and five float32 sums per lane,
-    five warp sums. "plain" loops over the 4 words of a Philox block; "unrolled" writes them
-    out, with Lemire's rare retry out of line: the same draws, bit for bit. A NumPy ``F`` (the
-    whole call) returns NumPy arrays; a CuPy ``F`` (resident) returns CuPy arrays.
-    """
-
+    """Compute the K sums of every replicate on CUDA (csrc/cuda/iid.cu), in float32."""
     import cupy as cp
 
     host = array_module(F) is np
@@ -661,15 +435,7 @@ def moments_cuda(F, B: int, key, start=0, record=0, variant="plain", shared=None
 
 
 def poisson_cuda(F, B: int, key, start: int = 0):
-    """The total weight and the weighted sums of every Poisson replicate, (R, B, 1 + K).
-
-    Each unit gets an independent Poisson(1) weight in each replicate (Hanley and MacGibbon,
-    2006), so the lanes read the units in order and nothing is gathered; one Philox call
-    serves 4 replicates. It is a different bootstrap: the total weight m = sum_i w_i varies
-    around n, and the statistic uses it (``statistic(S[..., 1:], S[..., 0])``). Its standard
-    error agrees with the multinomial one to first order. ``start`` is a multiple of 4.
-    """
-
+    """Compute Poisson(1) total weights and weighted sums on CUDA (csrc/cuda/iid.cu)."""
     import cupy as cp
 
     host = array_module(F) is np
@@ -683,15 +449,7 @@ def poisson_cuda(F, B: int, key, start: int = 0):
 
 
 class Resident:
-    """The CUDA call with its inputs on the device: one launch, one copy of the sums back.
-
-    - At construction, F goes to the device once, with a preallocated output, a stream of its
-      own and a pinned host buffer for the R B K sums.
-    - ``__call__``: one launch on that stream, one copy into the pinned buffer, one wait.
-    - ``capture`` records the launch and the copy once in a CUDA Graph; ``replay`` runs it.
-
-    Both return the pinned buffer, which the next call overwrites.
-    """
+    """Resident-input CUDA launch with pinned host output and optional CUDA Graph capture."""
 
     def __init__(self, F, B: int, key, variant: str = "plain"):
         import cupy as cp
@@ -712,9 +470,12 @@ class Resident:
         with self.stream:
             launch(self.F, self.B, self.key, self.out, self.index, variant=self.variant)
         cp.cuda.runtime.memcpyAsync(
-            self.host.ctypes.data, self.out.data.ptr, self.out.nbytes,
-            cp.cuda.runtime.memcpyDeviceToHost, self.stream.ptr,
-        )  # fmt: skip
+            self.host.ctypes.data,
+            self.out.data.ptr,
+            self.out.nbytes,
+            cp.cuda.runtime.memcpyDeviceToHost,
+            self.stream.ptr,
+        )
 
     def __call__(self) -> np.ndarray:
         self._enqueue()
@@ -722,8 +483,7 @@ class Resident:
         return self.host
 
     def capture(self) -> Resident:
-        """Record the launch and the copy in a CUDA Graph, after one call outside the capture."""
-
+        """Capture the launch and device-to-host copy into a CUDA Graph."""
         self()
         self.stream.begin_capture()
         self._enqueue()
@@ -736,202 +496,39 @@ class Resident:
         return self.host
 
 
-# C: the survey kernel's philox, blocks, lemire and scalar_block (kernels.CPU_KERNEL), then the
-# iid kernels.
-
-C_SOURCE = r"""
-// R datasets of n units with C = 1 or 2 float32 columns, B replicates each, with the draws of
-// the CUDA kernels (the dataset r in the place of the stratum h of the functions above) and
-// K sums in float64: x; or x, y, x^2, y^2, x y.
-
-static void add_unit(double* s, const float* f, int64_t C, uint32_t i) {
-  double x = f[C * (int64_t)i];
-  s[0] += x;
-  if (C == 2) {
-    double y = f[2 * (int64_t)i + 1];
-    s[1] += y, s[2] += x * x, s[3] += y * y, s[4] += x * y;
-  }
-}
-
-// The draws of Philox blocks q, q + 1, ... to the n-th draw, by the scalar rule, added to s.
-static void scalar_from(uint32_t q, uint32_t n, uint32_t replicate, uint32_t r,
-                        uint32_t threshold, uint32_t k0, uint32_t k1, const float* f, int64_t C,
-                        double* s, uint32_t* kept) {
-  for (; 4 * (uint64_t)q < n; ++q) {
-    uint32_t count = n - 4 * q < 4 ? n - 4 * q : 4, i[4];
-    scalar_block(q, count, replicate, r, n, threshold, k0, k1, i, 1);
-    for (uint32_t e = 0; e < count; ++e) {
-      add_unit(s, f, C, i[e]);
-      if (kept) kept[4 * q + e] = i[e];
-    }
-  }
-}
-
-// One replicate (r, b) per iteration of the outer loop; the threads split the R B replicates.
-void iid_moments(const float* F, int64_t R, int64_t n, int64_t C, int64_t B, int64_t start,
-                 uint32_t k0, uint32_t k1, int64_t record, int threads, double* out,
-                 uint32_t* index) {
-  int64_t K = C == 2 ? 5 : 1;
-  uint32_t threshold = (0u - (uint32_t)n) % (uint32_t)n;  // (2^32 - n) mod n
-  #pragma omp parallel for schedule(static) num_threads(threads)
-  for (int64_t k = 0; k < R * B; ++k) {
-    int64_t r = k / B, b = k % B;
-    double s[5] = {0.0};
-    uint32_t* kept = b < record ? index + (r * record + b) * n : 0;
-    scalar_from(0, (uint32_t)n, (uint32_t)(start + b), (uint32_t)r, threshold, k0, k1,
-                F + r * n * C, C, s, kept);
-    for (int64_t c = 0; c < K; ++c) out[k * K + c] = s[c];
-  }
-}
-
-#if defined(__AVX512F__)
-// The low (h = 0) or high (h = 1) 8 floats of v, as doubles.
-static inline __m512d half_pd(__m512 v, int h) {
-  __m256 part = h ? _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(v), 1))
-                  : _mm512_castps512_ps256(v);
-  return _mm512_cvtps_pd(part);
-}
-
-// lane[c][l] += term c of the 4 units that lane l drew in a step, by 16-wide gathers. The
-// gathers read the 32-bit offsets C i as signed integers, so C n must stay below 2^31.
-static void gather_moments(double lane[5][L], const float* f, int64_t C, uint32_t i[4][L]) {
-  int K = C == 2 ? 5 : 1;
-  __m512d a[5][2];
-  for (int c = 0; c < K; ++c) {
-    a[c][0] = _mm512_loadu_pd(lane[c]);
-    a[c][1] = _mm512_loadu_pd(lane[c] + 8);
-  }
-  for (int e = 0; e < 4; ++e) {
-    __m512i v = _mm512_loadu_si512(i[e]);
-    if (C == 2) v = _mm512_add_epi32(v, v);
-    __m512 x = _mm512_i32gather_ps(v, f, 4);
-    __m512 y = C == 2 ? _mm512_i32gather_ps(v, f + 1, 4) : x;
-    for (int h = 0; h < 2; ++h) {
-      __m512d xd = half_pd(x, h);
-      a[0][h] = _mm512_add_pd(a[0][h], xd);
-      if (C == 2) {
-        __m512d yd = half_pd(y, h);
-        a[1][h] = _mm512_add_pd(a[1][h], yd);
-        a[2][h] = _mm512_fmadd_pd(xd, xd, a[2][h]);
-        a[3][h] = _mm512_fmadd_pd(yd, yd, a[3][h]);
-        a[4][h] = _mm512_fmadd_pd(xd, yd, a[4][h]);
-      }
-    }
-  }
-  for (int c = 0; c < K; ++c) {
-    _mm512_storeu_pd(lane[c], a[c][0]);
-    _mm512_storeu_pd(lane[c] + 8, a[c][1]);
-  }
-}
-#else
-static void gather_moments(double lane[5][L], const float* f, int64_t C, uint32_t i[4][L]) {
-  for (int e = 0; e < 4; ++e) {
-    for (int l = 0; l < L; ++l) {
-      double x = f[C * (int64_t)i[e][l]];
-      lane[0][l] += x;
-      if (C == 2) {
-        double y = f[2 * (int64_t)i[e][l] + 1];
-        lane[1][l] += y, lane[2][l] += x * x, lane[3][l] += y * y, lane[4][l] += x * y;
-      }
-    }
-  }
-}
-#endif
-
-// As iid_moments, with L Philox blocks (4 L draws) per step and K float64 sums per lane. A step
-// with a rejected draw redoes its draws by the scalar rule; the last draws are scalar.
-void iid_moments_simd(const float* F, int64_t R, int64_t n, int64_t C, int64_t B,
-                      int64_t start, uint32_t k0, uint32_t k1, int64_t record, int threads,
-                      double* out, uint32_t* index) {
-  int64_t K = C == 2 ? 5 : 1;
-  uint32_t m = (uint32_t)n, threshold = (0u - m) % m;  // (2^32 - n) mod n
-  #pragma omp parallel for schedule(static) num_threads(threads)
-  for (int64_t k = 0; k < R * B; ++k) {
-    int64_t r = k / B, b = k % B;
-    uint32_t replicate = (uint32_t)(start + b);
-    const float* f = F + r * n * C;
-    uint32_t* kept = b < record ? index + (r * record + b) * n : 0;
-    double lane[5][L] = {{0.0}}, s[5] = {0.0};
-    uint32_t q = 0;
-    for (; 4 * ((uint64_t)q + L) <= m; q += L) {  // L whole blocks
-      uint32_t i[4][L];
-      if (blocks(q, replicate, (uint32_t)r, m, threshold, k0, k1, i)) {
-        for (int l = 0; l < L; ++l)
-          scalar_block(q + l, 4, replicate, (uint32_t)r, m, threshold, k0, k1, &i[0][l], L);
-      }
-      gather_moments(lane, f, C, i);
-      if (kept) {
-        for (int e = 0; e < 4; ++e)
-          for (int l = 0; l < L; ++l) kept[4 * (q + l) + e] = i[e][l];
-      }
-    }
-    for (int64_t c = 0; c < K; ++c)
-      for (int l = 0; l < L; ++l) s[c] += lane[c][l];
-    scalar_from(q, m, replicate, (uint32_t)r, threshold, k0, k1, f, C, s, kept);
-    for (int64_t c = 0; c < K; ++c) out[k * K + c] = s[c];
-  }
-}
-"""
+# Native CPU OpenMP/AVX-512 kernels live in csrc/cpu/iid.c (compiled into _cpu_kernels).
 
 CPU_VARIANTS = {"scalar": "iid_moments", "simd": "iid_moments_simd"}
 
 
 def cpu_library():
-    """Compile ``kernels.CPU_KERNEL`` with ``C_SOURCE`` once into a cache folder and load it.
-
-    The flags are those of ``kernels``: ``-O3 -march=native -fopenmp -shared -fPIC``, and the
-    same without ``-fopenmp`` for a compiler without OpenMP (one thread).
-    """
-
-    if "cpu" in _compiled:
-        return _compiled["cpu"]
-    compiler, source = os.environ.get("CC", "cc"), kernels.CPU_KERNEL + C_SOURCE
-    folder = Path(tempfile.gettempdir()) / "iid-bootstrap"
-    folder.mkdir(exist_ok=True)
-    digest = hashlib.sha256((compiler + source).encode()).hexdigest()[:16]
-    for openmp in (["-fopenmp"], []):
-        flags = ["-O3", "-march=native", *openmp, "-shared", "-fPIC"]
-        path = folder / f"iid-{digest}{'-openmp' if openmp else ''}.so"
-        if not path.exists():
-            partial = path.with_suffix(f".{os.getpid()}.part")
-            command = [compiler, *flags, "-x", "c", "-", "-o", str(partial)]
-            done = subprocess.run(command, input=source, text=True, capture_output=True)
-            if done.returncode != 0:
-                continue
-            os.replace(partial, path)
-        library = ctypes.CDLL(str(path))
-        for function in CPU_VARIANTS.values():
-            getattr(library, function).restype = None
-            getattr(library, function).argtypes = (
-                [ctypes.c_void_p] + [ctypes.c_int64] * 5 + [ctypes.c_uint32] * 2
-                + [ctypes.c_int64, ctypes.c_int] + [ctypes.c_void_p] * 2
-            )  # fmt: skip
-        library.threads_available.restype = library.simd_bits.restype = ctypes.c_int
-        _compiled["cpu"], _compiled["cpu flags"] = library, " ".join([compiler, *flags])
-        return library
-    raise RuntimeError(f"{compiler} could not compile the C kernels")
+    """Return the compiled C/OpenMP/AVX-512 kernel library."""
+    return _native.load_cpu_library()
 
 
 def moments_cpu(
     F, B: int, key, start=0, record=0, threads: int | None = None, variant="scalar"
 ) -> Moments:
-    """The K sums of every replicate by the C kernel, in float64, through ``ctypes``.
-
-    The strong CPU baseline: the same draws as the CUDA kernels, bit for bit; OpenMP splits
-    the R B replicates over ``threads`` cores (all by default). "scalar" draws one Philox
-    block at a time; "simd" draws 16 side by side, in AVX-512 intrinsics where the CPU has
-    them, and gathers 16 units at a time. The data are the float32 values the GPU reads.
-    """
-
+    """Compute the K sums of every replicate in float64 via csrc/cpu/iid.c."""
     library = cpu_library()
     F = as_datasets(F)
     R, n, C = F.shape
     K = 5 if C == 2 else 1
-    out = np.empty((R, B, K))
+    out = np.empty((R, B, K), dtype=np.float64)
     index = np.zeros(max(R * record * n, 1), dtype=np.uint32)
-    threads = library.threads_available() if threads is None else threads
+    n_threads = library.threads_available() if threads is None else threads
     getattr(library, CPU_VARIANTS[variant])(
-        F.ctypes.data, R, n, C, B, start, key[0], key[1], record, threads,
-        out.ctypes.data, index.ctypes.data,
-    )  # fmt: skip
+        F.ctypes.data,
+        R,
+        n,
+        C,
+        B,
+        start,
+        key[0],
+        key[1],
+        record,
+        n_threads,
+        out.ctypes.data,
+        index.ctypes.data,
+    )
     return Moments(out, index[: R * record * n].reshape(R, record, n))
