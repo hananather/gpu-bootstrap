@@ -1,0 +1,190 @@
+\documentclass[tikz,border=14pt]{standalone}
+\usepackage{amsmath}
+\usepackage{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+% Exact statistical-evals color palette
+\definecolor{ink}{HTML}{172B3A}
+\definecolor{muted}{HTML}{62748E}
+\definecolor{skyFill}{HTML}{DFF2FE}
+\definecolor{skyEdge}{HTML}{00A6F4}
+\definecolor{skyMid}{HTML}{99DCFC}
+\definecolor{roseFill}{HTML}{FFE4E8}
+\definecolor{roseEdge}{HTML}{FF637E}
+\definecolor{slateFill}{HTML}{F1F5F9}
+\definecolor{slateEdge}{HTML}{62748E}
+
+\begin{document}
+\begin{tikzpicture}[
+    >=Stealth,
+    font=\sffamily,
+    datacell/.style={
+        draw=slateEdge,
+        fill=slateFill,
+        rounded corners=3pt,
+        line width=0.95pt,
+        minimum width=1.20cm,
+        minimum height=0.72cm,
+        text=ink,
+        font=\sffamily\bfseries\normalsize
+    },
+    copycell/.style={
+        draw=roseEdge,
+        fill=roseFill,
+        rounded corners=3pt,
+        line width=1.0pt,
+        minimum width=1.20cm,
+        minimum height=0.72cm,
+        text=ink,
+        font=\sffamily\bfseries\normalsize
+    },
+    wcell0/.style={
+        draw=skyEdge!55,
+        fill=white,
+        rounded corners=3pt,
+        line width=0.95pt,
+        minimum width=1.20cm,
+        minimum height=0.72cm,
+        text=muted,
+        font=\sffamily\bfseries\normalsize
+    },
+    wcell1/.style={
+        draw=skyEdge,
+        fill=skyFill,
+        rounded corners=3pt,
+        line width=1.0pt,
+        minimum width=1.20cm,
+        minimum height=0.72cm,
+        text=ink,
+        font=\sffamily\bfseries\normalsize
+    },
+    wcell3/.style={
+        draw=skyEdge,
+        fill=skyMid,
+        rounded corners=3pt,
+        line width=1.15pt,
+        minimum width=1.20cm,
+        minimum height=0.72cm,
+        text=ink,
+        font=\sffamily\bfseries\normalsize
+    },
+    badge/.style={
+        rounded corners=5pt,
+        line width=1.1pt,
+        inner xsep=10pt,
+        inner ysep=7pt,
+        minimum width=5.90cm,
+        minimum height=1.12cm,
+        align=center,
+        font=\sffamily\small,
+        text=ink
+    }
+]
+
+% ============================================================
+% LEFT PANEL: Step 1 - Random index gather
+% ============================================================
+\draw[rounded corners=10pt, draw=roseEdge, line width=1.15pt, fill=roseFill!25]
+    (-0.55, -2.35) rectangle (6.25, 5.25);
+
+\node[font=\sffamily\bfseries\normalsize, text=ink] at (2.85, 4.75)
+    {Step 1: Random index gather};
+\node[font=\sffamily\footnotesize, text=muted] at (2.85, 4.30)
+    {draw indices $[2,\; 2,\; 4,\; 2]$ and copy values};
+
+% Fixed sample row (left)
+\node[font=\sffamily\scriptsize, text=muted] at (0.75, 3.72) {$x_1$};
+\node[font=\sffamily\scriptsize, text=muted] at (2.15, 3.72) {$x_2$};
+\node[font=\sffamily\scriptsize, text=muted] at (3.55, 3.72) {$x_3$};
+\node[font=\sffamily\scriptsize, text=muted] at (4.95, 3.72) {$x_4$};
+
+\node[datacell] (L1) at (0.75, 3.15) {10};
+\node[datacell] (L2) at (2.15, 3.15) {14};
+\node[datacell] (L3) at (3.55, 3.15) {12};
+\node[datacell] (L4) at (4.95, 3.15) {20};
+
+% Copied replicate array (left)
+\node[copycell] (C1) at (0.75, 1.00) {14};
+\node[copycell] (C2) at (2.15, 1.00) {14};
+\node[copycell] (C3) at (3.55, 1.00) {20};
+\node[copycell] (C4) at (4.95, 1.00) {14};
+
+\node[font=\sffamily\scriptsize, text=muted] at (0.75, 0.40) {$j_1{=}2$};
+\node[font=\sffamily\scriptsize, text=muted] at (2.15, 0.40) {$j_2{=}2$};
+\node[font=\sffamily\scriptsize, text=muted] at (3.55, 0.40) {$j_3{=}4$};
+\node[font=\sffamily\scriptsize, text=muted] at (4.95, 0.40) {$j_4{=}2$};
+
+% Scattered coral arrows (L2 -> C1, C2, C4; L4 -> C3)
+\draw[->, line width=1.25pt, draw=roseEdge] (L2.south) .. controls +(0,-0.6) and +(0,0.6) .. (C1.north);
+\draw[->, line width=1.25pt, draw=roseEdge] (L2.south) -- (C2.north);
+\draw[->, line width=1.25pt, draw=roseEdge] (L4.south) .. controls +(0,-0.6) and +(0,0.6) .. (C3.north);
+\draw[->, line width=1.25pt, draw=roseEdge] (L2.south) .. controls +(0.45,-0.8) and +(-0.45,0.7) .. (C4.north);
+
+% Sum equation (left)
+\node[font=\sffamily\small, text=ink] at (2.85, -0.35)
+    {$14 + 14 + 20 + 14 \;=\; \mathbf{62}$};
+
+% Bottom takeaway badge (left)
+\node[badge, draw=roseEdge, fill=roseFill] at (2.85, -1.48) {
+    \textbf{Scattered reads + copied array}\\[3pt]
+    {\footnotesize\color{muted} memory-bound in RAM or HBM}
+};
+
+% ============================================================
+% CENTER EQUIVALENCE SYMBOL
+% ============================================================
+\node[font=\sffamily\bfseries\Huge, text=ink] at (7.25, 1.95) {$=$};
+\node[font=\sffamily\scriptsize, text=muted, align=center] at (7.25, 1.15) {identical\\sum};
+
+% ============================================================
+% RIGHT PANEL: Step 2 - Resampling weights
+% ============================================================
+\draw[rounded corners=10pt, draw=skyEdge, line width=1.15pt, fill=skyFill!25]
+    (8.25, -2.35) rectangle (15.05, 5.25);
+
+\node[font=\sffamily\bfseries\normalsize, text=ink] at (11.65, 4.75)
+    {Step 2: Resampling weights};
+\node[font=\sffamily\footnotesize, text=muted] at (11.65, 4.30)
+    {count draws per unit: $w_1 = [0,\; 3,\; 0,\; 1]$};
+
+% Fixed sample row (right)
+\node[font=\sffamily\scriptsize, text=muted] at (9.55, 3.72) {$x_1$};
+\node[font=\sffamily\scriptsize, text=muted] at (10.95, 3.72) {$x_2$};
+\node[font=\sffamily\scriptsize, text=muted] at (12.35, 3.72) {$x_3$};
+\node[font=\sffamily\scriptsize, text=muted] at (13.75, 3.72) {$x_4$};
+
+\node[datacell] (R1) at (9.55, 3.15) {10};
+\node[datacell] (R2) at (10.95, 3.15) {14};
+\node[datacell] (R3) at (12.35, 3.15) {12};
+\node[datacell] (R4) at (13.75, 3.15) {20};
+
+% Weight row (right)
+\node[wcell0] (W1) at (9.55, 1.00) {0};
+\node[wcell3] (W2) at (10.95, 1.00) {3};
+\node[wcell0] (W3) at (12.35, 1.00) {0};
+\node[wcell1] (W4) at (13.75, 1.00) {1};
+
+\node[font=\sffamily\scriptsize, text=muted] at (9.55, 0.40) {$w_{11}$};
+\node[font=\sffamily\scriptsize, text=muted] at (10.95, 0.40) {$w_{12}$};
+\node[font=\sffamily\scriptsize, text=muted] at (12.35, 0.40) {$w_{13}$};
+\node[font=\sffamily\scriptsize, text=muted] at (13.75, 0.40) {$w_{14}$};
+
+% Clean parallel vertical arrows (1-to-1 sequential!)
+\foreach \i in {1,2,3,4} {
+    \draw[->, line width=1.25pt, draw=skyEdge] (R\i.south) -- (W\i.north)
+        node[midway, right=3pt, font=\sffamily\scriptsize, text=muted] {$\times$};
+}
+
+% Sum equation (right)
+\node[font=\sffamily\small, text=ink] at (11.65, -0.35)
+    {$0{\cdot}10 + 3{\cdot}14 + 0{\cdot}12 + 1{\cdot}20 \;=\; \mathbf{62}$};
+
+% Bottom takeaway badge (right)
+\node[badge, draw=skyEdge, fill=skyFill] at (11.65, -1.48) {
+    \textbf{Sequential read $\to$ matrix multiply $W\Phi$}\\[3pt]
+    {\footnotesize\color{muted} ready for fused streaming and Tensor Cores}
+};
+
+\end{tikzpicture}
+\end{document}
