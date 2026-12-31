@@ -1,17 +1,19 @@
-"""Matrix-free GPU bootstrap: T = W Phi with on-chip tiled weight generation.
+"""Matrix-free weighted sums (implicit GEMM): T = W Phi with on-chip weight generation.
 
 A bootstrap resample is a weight vector (Efron & Hastie, CASI Section 10.3). For any
-statistic g of weighted sums, all B replicates reduce to one matrix product
+smooth function g of weighted sums—including moments, ratios, weighted quantiles, WLS
+normal equations, and one-step score/multiplier bootstraps—all B replicates reduce to
+one matrix product
 
     T = W Phi    (B x n  times  n x k)   followed by   theta*_b = g(T_b),
 
 where W is a B x n random weight matrix independent of the data and Phi is the n x k
-matrix of unit features (e.g., [1, x, y, x^2, y^2, xy] for correlation, or indicator
-windows for weighted quantiles).
+matrix of unit features (e.g., [1, x, y, x^2, y^2, xy] for correlation, per-unit score
+vectors for the one-step bootstrap, or indicator columns for weighted quantiles).
 
-``bootstrap_sums`` computes T without materializing W in device HBM: each Triton program
-generates a (BB, BN) tile of W on chip from a 2D counter-based Philox4x32 PRNG and
-multiplies it by a tile of Phi on the Tensor Cores.
+``bootstrap_sums`` computes T as an implicit GEMM without materializing W in device
+HBM: each Triton program generates a (BB, BN) tile of W on chip from a 2D counter-based
+Philox4x32 PRNG and multiplies it by a tile of Phi on the Tensor Cores.
 
 Improvements over the initial prototype:
 1. Per-column dynamic scaling before the float16 hi/lo split prevents overflow for
@@ -19,7 +21,7 @@ Improvements over the initial prototype:
 2. 2D uint32 Philox counter ``(c0 = q, c1 = b, c2 = 0, c3 = 0)`` eliminates 32-bit
    linear-index wrap-around for large B * n.
 3. Optional Neumaier compensated float32 accumulation (``accumulate="compensated"``)
-   and ``precision="fp64"`` prevent float32 summation drift at large n (e.g. n >= 10^7).
+   and ``accumulate="fp64"`` prevent float32 summation drift at large n (e.g. n >= 10^7).
 4. Supports both ``poisson`` (Poisson(1) weights, 16-bit or 32-bit CDF inversion) and
    ``rademacher`` (wild bootstrap +/-1 weights, 1 random bit per weight: 128 weights per
    Philox4x32 call) with a bit-identical NumPy CPU twin.

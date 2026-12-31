@@ -1,12 +1,13 @@
-"""Matrix-free GPU bootstrap: resampling as a tiled matrix product on Tensor Cores.
+"""Matrix-free weighted sums (implicit GEMM) on GPUs with on-chip weight generation.
 
 Public entry points:
 - ``bootstrap_sums`` / ``bootstrap_sums_cpu`` / ``weights`` / ``weights_cpu``:
-  generic matrix-free ``T = W Phi`` for any statistic of weighted sums (Poisson(1) or
-  1-bit Rademacher wild weights, with dynamic fp16 scaling, 2D Philox counters, and
-  Neumaier-compensated / fp64 accumulation).
+  matrix-free weighted sums ``T = W Phi`` (implicit GEMM on Tensor Cores) for smooth
+  functions of weighted sums, one-step score bootstraps, permutation tests, and random
+  sketching. Supports Poisson(1) and 1-bit Rademacher wild weights with dynamic fp16
+  scaling, 2D Philox counters, and Neumaier-compensated / fp64 accumulation.
 - ``StratifiedSample``, ``deviations_reference``, ``replicate_totals``, ``batched_wls``:
-  design-based Rao-Wu stratified survey bootstrap and batched WLS refits.
+  design-based Rao-Wu stratified survey bootstrap and exact one-pass batched WLS refits.
 - ``iid``: i.i.d. correlation/mean bootstrap, jackknife, standard/percentile/BCa intervals.
 - ``kernels``: multi-backend C/OpenMP/AVX-512, Apple Metal, and CUDA fused index kernels.
 """
