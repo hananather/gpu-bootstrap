@@ -8,44 +8,90 @@
 
 - A multi-core CPU finishes a single one-pass scalar statistic (such as a mean or correlation, $O(n)$ arithmetic per replicate) in milliseconds when $n$ and $B$ are small or moderate. The CPU becomes a bottleneck in any of four situations (which also multiply when combined): when both $n$ and $B$ are large, in a Monte Carlo simulation study ($R$ datasets, each bootstrapped $B$ times), for high-dimensional outputs such as multi-domain tables, simultaneous confidence bands, or large parameter vectors ($K \gg 1$), or when each replicate refits a multi-parameter or nonlinear model ($O(np^2)$ linear algebra per iteration).
 
-- In computer architecture terms, a workload is either **memory-bound** (limited by moving bytes between RAM/HBM and the processor) or **compute-bound** (limited by how fast the processor executes arithmetic). Standard resampling code gets stuck as memory-bound because it gathers random indices or stores a $B \times n$ weight matrix in memory, whereas the main reason to use a GPU is its **dense matrix compute throughput** (Tensor Cores, backed by high-bandwidth memory when data stays on device).
+- In computer architecture terms, a workload is either **memory-bound** (limited by moving bytes between RAM/HBM and the processor) or **compute-bound** (limited by how fast the processor executes arithmetic). Standard resampling code gets stuck as memory-bound because it either gathers random indices or stores a $B \times n$ matrix of **resampling weights** (explained in [Step 2 below](#step-2-replace-random-indices-with-resampling-weights)) in memory, whereas the main reason to use a GPU is its **dense matrix compute throughput** (Tensor Cores, backed by high-bandwidth memory when data stays on device; see [Section 2](#2-why-naive-gpu-ports-stall-the-memory-hierarchy)).
 
-- This repository reframes resampling around **matrix-free weighted sums ($T = W\Phi$)**, an [implicit GEMM](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/implicit_gemm_convolution.md) ([General Matrix Multiply](https://doi.org/10.1145/77626.79170), from Level 3 BLAS) that generates random weights on chip in registers, multiplies them against the shared $n$-row data matrix on Tensor Cores, and discards the weights without touching HBM. That single primitive turns memory-bound resampling loops into Tensor Core math for closed-form statistics, wide multi-outcome evaluations, coverage studies, one-step score bootstraps, and exact linear refits, with a roadmap to **fused batched IRLS** for nonlinear iterative refits. Every implementation is checked for numerical accuracy and benchmarked against tuned multi-threaded CPU baselines, including the cases where a CPU is still the better choice.
+- This repository reframes resampling around **matrix-free weighted sums ($T = W\Phi$)**, an [implicit GEMM](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/implicit_gemm_convolution.md) ([General Matrix Multiply](https://doi.org/10.1145/77626.79170), from Level 3 BLAS) that generates each tile of resampling weights on chip in registers, multiplies them against the shared $n$-row data matrix on Tensor Cores, and discards them without touching HBM (see [Section 3](#3-implicit-gemm-making-w-on-chip-with-philox-and-tensor-cores)). That single primitive turns memory-bound resampling loops into Tensor Core math for closed-form statistics, wide multi-outcome evaluations, coverage studies, one-step score bootstraps, and exact linear refits, with a roadmap to **fused batched IRLS** for nonlinear iterative refits (see [Section 4](#4-scope-and-roadmap-from-weighted-sums-to-fused-batched-irls)). Every implementation is checked for numerical accuracy and benchmarked against tuned multi-threaded CPU baselines, including the cases where a CPU is still the better choice (see [Section 5](#5-audited-benchmarks-where-the-gpu-wins-and-where-it-loses)).
 
 ## Contents
 
-1. [Matrix-Free Weighted Sums: $T = W\Phi$](#1-matrix-free-weighted-sums-t--wphi)
+1. [How a Bootstrap Runs on a Computer: From Index Loops to Implicit GEMM](#1-how-a-bootstrap-runs-on-a-computer-from-index-loops-to-implicit-gemm)
 2. [Why Naive GPU Ports Stall: The Memory Hierarchy](#2-why-naive-gpu-ports-stall-the-memory-hierarchy)
-3. [Implicit GEMM: Making $W$ on Chip with Philox + Tensor Cores](#3-implicit-gemm-making-w-on-chip-with-philox--tensor-cores)
-4. [Scope & Roadmap: From Weighted Sums to Fused Batched IRLS](#4-scope--roadmap-from-weighted-sums-to-fused-batched-irls)
+3. [Implicit GEMM: Making $W$ on Chip with Philox and Tensor Cores](#3-implicit-gemm-making-w-on-chip-with-philox-and-tensor-cores)
+4. [Scope and Roadmap: From Weighted Sums to Fused Batched IRLS](#4-scope-and-roadmap-from-weighted-sums-to-fused-batched-irls)
 5. [Audited Benchmarks (Where the GPU Wins and Where It Loses)](#5-audited-benchmarks-where-the-gpu-wins-and-where-it-loses)
-6. [Numerical & Systems Pitfalls Fixed in `src/gpu_bootstrap/`](#6-numerical--systems-pitfalls-fixed-in-srcgpu_bootstrap)
-7. [Quickstart & API](#7-quickstart--api)
-8. [Repository Layout & Further Reading](#8-repository-layout--further-reading)
+6. [Numerical and Systems Pitfalls Fixed in `src/gpu_bootstrap/`](#6-numerical-and-systems-pitfalls-fixed-in-srcgpu_bootstrap)
+7. [Quickstart and API](#7-quickstart-and-api)
+8. [Repository Layout and Further Reading](#8-repository-layout-and-further-reading)
 
 ---
 
-## 1. Matrix-Free Weighted Sums: $T = W\Phi$
+## 1. How a Bootstrap Runs on a Computer: From Index Loops to Implicit GEMM
 
-Every bootstrap resample is a weight vector over the $n$ sample units ([Efron & Hastie, *CASI* §10.3](https://hastie.su.domains/CASI/)). Stacking $B$ replicates gives a $B \times n$ random weight matrix $W$ that **does not depend on the data**.
+To see why a GPU needs a different algorithm for resampling, start from the simplest way to code a bootstrap and fix one hardware bottleneck at a time.
 
-For any statistic $g$ of weighted sums (a **smooth function of weighted sums** in statistics, or a linear estimating equation solved in one pass), all $B$ replicates reduce to one matrix product followed by an elementwise map:
+### Step 1: Draw random indices and copy
 
-$$T = W\Phi \quad (B \times n \text{ times } n \times k), \qquad \hat{\theta}^*_b = g(T_b)$$
+Standard packages such as [`scipy.stats.bootstrap`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.bootstrap.html) and R's [`boot`](https://cran.r-project.org/package=boot) (as well as basic NumPy, PyTorch, and CuPy code) implement the textbook definition directly. Given a fixed sample $x_1, \dots, x_n$, for each replicate $b = 1, \dots, B$:
 
-For sample correlation on centred pairs $(x_i, y_i)$, $\Phi = [1,\; x,\; y,\; x^2,\; y^2,\; xy]$ ($k = 6$), and $g$ maps each row of $T$ to $r^*_b$. For a quantile, $\Phi$ holds indicator columns over the sorted data. **One kernel serves every weighted-sum statistic; the statistic is an input, never a new kernel.**
+1. Draw $n$ random integers $j_1, \dots, j_n \in \{1, \dots, n\}$ with replacement from a pseudorandom number generator (PRNG).
+2. Gather the selected observations $x_{j_1}, \dots, x_{j_n}$ into a new array.
+3. Evaluate the statistic on that copied array.
 
-This single primitive reaches well beyond sample means and correlations. Only the distribution of $W$ and the feature matrix $\Phi$ change:
+This works for any black-box function `stat(x)`, which is why general-purpose libraries use it. On modern hardware, however, it creates two bottlenecks. First, looking up $x_{j_k}$ jumps to unpredictable memory addresses instead of reading data in order, which wastes cache lines (our H100 index kernel slowed down 2.6 to 2.8× once $n$ outgrew fast on-chip memory; see Question 6 in [roofline-guide.md](docs/roofline-guide.md)). Second, vectorized ports materialize a $B \times n$ integer index array or copied data array in RAM or HBM before computing the statistic, leaving the entire job memory-bound.
 
-- **Resampling & variance estimation:** [Poisson(1)](https://doi.org/10.1016/j.cmpb.2006.04.006) (`scheme="poisson"`), [Rademacher ($\pm 1$) wild bootstrap](https://doi.org/10.1016/j.jeconom.2008.08.003) (`scheme="rademacher"`), and [Rao–Wu stratified survey weights](https://www150.statcan.gc.ca/n1/en/pub/12-001-x/1992002/article/14486-eng.pdf) are implemented today; [Bayesian bootstrap](https://doi.org/10.1214/aos/1176345338) ($\mathrm{Exponential}(1)$) and clustered/block weights fit the same interface.
-- **One-step (score / multiplier) bootstrap:** Given per-unit score or influence vectors $\psi_i(\hat{\theta}) \in \mathbb{R}^p$ for a fitted nonlinear model, setting $\Phi_{i\cdot} = \psi_i(\hat{\theta})$ computes $B$ asymptotic bootstrap replicates in one $W\Phi$ pass without refitting ([Kline & Santos](https://doi.org/10.1515/2156-6674.1006); [Chernozhukov, Chetverikov & Kato](https://doi.org/10.1214/13-AOS1161)).
-- **Exact one-pass linear refits:** Batched weighted least squares (WLS), ridge, and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ solves ([survey.py](src/gpu_bootstrap/survey.py)).
-- **Non-bootstrap linear projections:** Permutation / sign-flip tests (Rademacher $W$) and randomized sketching ($SA$ with $S$ generated on chip) reduce to the same multiply.
+### Step 2: Replace random indices with resampling weights
+
+Suppose the fixed sample has $n = 4$ observations $[x_1, x_2, x_3, x_4]$, and replicate $b$ draws the four indices $[2, 2, 4, 2]$. Observation 1 was picked zero times, observation 2 three times, observation 3 zero times, and observation 4 once. Summing the resampled values is algebraically identical to taking a weighted sum over the original sample in sequential order:
+
+$$x_2 + x_2 + x_4 + x_2 \;=\; 0 \cdot x_1 + 3 \cdot x_2 + 0 \cdot x_3 + 1 \cdot x_4 \;=\; \sum_{i=1}^4 w_{bi}\,x_i$$
+
+The entries $w_{bi}$ are **resampling weights** ([Efron & Hastie, *CASI* §10.3](https://hastie.su.domains/CASI/)). They are neither raw uniform pseudorandom numbers nor fixed survey design weights $d_i$; they record how each observation enters replicate $b$:
+
+- In Efron's nonparametric bootstrap, $(w_{b1}, \dots, w_{bn}) \sim \mathrm{Multinomial}(n; 1/n, \dots, 1/n)$ counts how many times each observation was drawn.
+- In the [Poisson bootstrap](https://doi.org/10.1016/j.cmpb.2006.04.006), each count is drawn independently as $w_{bi} \sim \mathrm{Poisson}(1)$, the large-$n$ limit of the multinomial counts, requiring no coordination across observations.
+- In the [wild](https://doi.org/10.1016/j.jeconom.2008.08.003) and [Bayesian](https://doi.org/10.1214/aos/1176345338) bootstraps, $w_{bi}$ is a random multiplier such as $\pm 1$ (Rademacher) or $\mathrm{Exponential}(1)$.
+- In [Rao–Wu survey bootstraps](https://www150.statcan.gc.ca/n1/en/pub/12-001-x/1992002/article/14486-eng.pdf), $w_{bi}$ rescales the fixed design weight $d_i$ by a random stratum-level factor.
+
+Stacking all $B$ weight vectors into a $B \times n$ matrix $W$ (which **does not depend on the data**) and stacking per-observation features into an $n \times K$ matrix $\Phi$ turns every smooth function of weighted sums into one dense matrix multiply followed by an elementwise map:
+
+$$T = W\Phi \quad (B \times n \text{ times } n \times K), \qquad \hat{\theta}^*_b = g(T_b)$$
+
+For sample correlation on centred pairs $(x_i, y_i)$, $\Phi = [1,\; x,\; y,\; x^2,\; y^2,\; xy]$ ($K = 6$), and $g$ maps each row of $T$ to $r^*_b$. For a quantile, $\Phi$ holds indicator columns over the sorted data. Random gathers disappear because every replicate scans $\Phi$ in sequential order. Yet storing $W$ explicitly in RAM or HBM is still memory-bound (measured in [Section 2](#2-why-naive-gpu-ports-stall-the-memory-hierarchy)): at $n = 10^4$ and $B = 10^5$, a `float16` weight matrix $W$ requires 2 GB of memory traffic before a single multiply runs.
 
 ![Bootstrap replicates as a random weight matrix T = W Phi](docs/figures/gpu-replicate-matrix.png)
 
+### Step 3: The fastest classical CPU algorithm (fused streaming with SIMD)
+
+High-performance CPU code avoids storing $W$ completely. It splits the $B$ replicates across CPU cores (OpenMP threads), uses a counter-based PRNG such as [Philox4x32](https://doi.org/10.1145/2063384.2063405), and streams sequentially through the $n$ observations in cache. Each weight $w_{bi}$ is generated on the fly in SIMD (AVX-512) registers, multiplied into the running sums, and immediately discarded.
+
+This fused CPU streaming loop is the baseline we benchmark against in this repository. On 32 threads with AVX-512, it runs **149×** faster than single-threaded scalar C and orders of magnitude faster than `scipy.stats.bootstrap` (see [Section 5](#5-audited-benchmarks-where-the-gpu-wins-and-where-it-loses)).
+
 <details>
-<summary><strong>Index form vs. weight-matrix form: how the two loops map onto warps</strong></summary>
+<summary><strong>Why a counter-based PRNG (Philox4x32) matters for parallel code</strong></summary>
+
+Classical PRNGs (such as Mersenne Twister or PCG) advance a mutable internal state step by step, so parallel threads must either synchronize or manage separate state streams. A counter-based PRNG like [Philox4x32](https://doi.org/10.1145/2063384.2063405) works like a tiny cryptographic block cipher: given `(replicate b, observation i, seed)`, it hashes the counter directly into four independent 32-bit random integers with zero mutable state. Any CPU thread, GPU warp, or tile schedule can evaluate `(b, i)` in any order and get **bit-identical** draws (verified in 144/144 cross-backend checks in [v4-check-h100.json](benchmarks/results/v4-check-h100.json)).
+
+</details>
+
+### Step 4: Our GPU algorithm (tiled on-chip weights on Tensor Cores)
+
+Porting Step 3 straight to a GPU (assigning one 32-thread warp per replicate to stream through $n$ in registers, which we also implement in CUDA) removes the $B \times n$ HBM traffic and beats eager PyTorch and CuPy by 15 to 24×. Even so, it leaves two things on the table: it runs on scalar CUDA cores instead of **Tensor Cores**, and every new statistic requires a separate hand-written CUDA kernel.
+
+Our **implicit GEMM** kernel ([generated.py](src/gpu_bootstrap/generated.py)) reorganizes Step 3 into small tiles (`BB × BN`, such as `64 × 64`) that fit in on-chip registers and SRAM (detailed in [Section 3](#3-implicit-gemm-making-w-on-chip-with-philox-and-tensor-cores)):
+
+1. Generate one `(BB, BN)` tile of resampling weights $W_{\text{tile}}$ directly in registers using counter-based Philox, so $W$ never touches HBM.
+2. Load the matching `(BN, K)` tile of the fixed sample features $\Phi_{\text{tile}}$ once and reuse it across all `BB` replicates in the tile.
+3. Multiply $W_{\text{tile}} \Phi_{\text{tile}}$ on Tensor Cores, accumulate into $T$, and discard $W_{\text{tile}}$ before advancing to the next tile along $n$.
+
+**One kernel serves every weighted-sum statistic; the statistic is an input ($\Phi$ and $g$), never a new kernel.** Only the distribution of $W$ and the columns of $\Phi$ change across problem classes:
+
+- **Resampling and variance estimation:** `scheme="poisson"`, `scheme="rademacher"`, and Rao–Wu stratified survey weights are implemented today; Bayesian ($\mathrm{Exponential}(1)$) and clustered/block weights fit the same interface.
+- **One-step (score / multiplier) bootstrap:** Given per-unit score or influence vectors $\psi_i(\hat{\theta}) \in \mathbb{R}^p$ for a fitted nonlinear model, setting $\Phi_{i\cdot} = \psi_i(\hat{\theta})$ computes $B$ asymptotic bootstrap replicates in one $W\Phi$ pass without refitting ([Kline & Santos](https://doi.org/10.1515/2156-6674.1006); [Chernozhukov, Chetverikov & Kato](https://doi.org/10.1214/13-AOS1161)).
+- **Exact one-pass linear refits:** Batched weighted least squares (WLS), ridge, and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ solves ([survey.py](src/gpu_bootstrap/survey.py)).
+- **Non-bootstrap linear projections:** Permutation and sign-flip tests (Rademacher $W$) and randomized sketching ($SA$ with $S$ generated on chip) reduce to the same product.
+
+<details>
+<summary><strong>Warp-level index kernel: how the fused CUDA baseline maps draws onto warps</strong></summary>
 
 When each replicate draws $n$ indices with replacement via counter-based [Philox4x32](https://doi.org/10.1145/2063384.2063405) and [Lemire's exact bounded-integer rejection](https://doi.org/10.1145/3230636), one warp of 32 lanes runs one replicate with zero shared-memory conflicts and a 5-step warp shuffle reduction (`__shfl_down_sync`):
 
@@ -83,7 +129,7 @@ Mapping the fused kernel's SM90 SASS instructions ([sass-block-sm90.txt](benchma
 
 ---
 
-## 3. Implicit GEMM: Making $W$ on Chip with Philox + Tensor Cores
+## 3. Implicit GEMM: Making $W$ on Chip with Philox and Tensor Cores
 
 In numerical linear algebra, applying an operator $W$ without explicitly forming it in memory is called **matrix-free**; in GPU kernel design, generating one operand's tiles on the fly inside a Tensor Core multiply is called an **implicit GEMM** (the pattern used for convolutions in [NVIDIA CUTLASS](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/implicit_gemm_convolution.md) and extended to multi-stage attention in [FlashAttention](https://arxiv.org/abs/2205.14135)).
 
@@ -97,7 +143,7 @@ In numerical linear algebra, applying an operator $W$ without explicitly forming
 
 ---
 
-## 4. Scope & Roadmap: From Weighted Sums to Fused Batched IRLS
+## 4. Scope and Roadmap: From Weighted Sums to Fused Batched IRLS
 
 Through the lens of estimating equations, **matrix-free weighted sums** cover linear (and one-step linearized) problems in a single pass. Nonlinear estimators refitted to convergence inside every replicate solve weighted estimating equations
 
@@ -144,7 +190,7 @@ All numbers below come from measured runs of the **matrix-free weighted sums** a
 
 ---
 
-## 6. Numerical & Systems Pitfalls Fixed in `src/gpu_bootstrap/`
+## 6. Numerical and Systems Pitfalls Fixed in `src/gpu_bootstrap/`
 
 An adversarial code and numerical audit of the initial prototype identified three concrete failure modes plus a natural next architectural optimization. All four are now implemented and unit-tested in [generated.py](src/gpu_bootstrap/generated.py) and [test_generated.py](tests/test_generated.py):
 
@@ -155,7 +201,7 @@ An adversarial code and numerical audit of the initial prototype identified thre
 
 ---
 
-## 7. Quickstart & API
+## 7. Quickstart and API
 
 Works out of the box on CPU (macOS/Linux, NumPy/SciPy only) and dispatches automatically to Triton when given a CUDA `torch.Tensor`.
 
@@ -202,7 +248,7 @@ print(f"Exact HT var: {sample.exact_variance:.2f} | Bootstrap var: {devs.var(ddo
 
 ---
 
-## 8. Repository Layout & Further Reading
+## 8. Repository Layout and Further Reading
 
 - **[docs/roofline-guide.md](docs/roofline-guide.md)**: *Which algorithms gain on a GPU, and how to tell*, a primary-source-cited, 9-question quantitative checklist (Little's law, Brent's bound, roofline ridge points, Tensor Core formats, warp divergence, memory coalescing, PCIe/launch costs, Amdahl's law, instruction issue) applied step-by-step to the bootstrap.
 - **[src/gpu_bootstrap/](src/gpu_bootstrap)**
