@@ -1,0 +1,2068 @@
+{
+  "machine": {
+    "date": "2026-10-20T23:03:22",
+    "cpu": "not shown in the container",
+    "logical_cpus": 32,
+    "threads": 16,
+    "predictions_sha256": "",
+    "os": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+    "python": "3.13.3",
+    "cpuinfo": {
+      "vendor_id": "GenuineIntel",
+      "cpu family": "6",
+      "model": "143",
+      "avx512f": true
+    },
+    "cpu_affinity": 32,
+    "cpu_quota": "",
+    "versions": {
+      "numpy": "2.5.3",
+      "scipy": "1.18.1",
+      "torch": "2.14.1",
+      "triton": "3.8.0",
+      "cupy-cuda13x": "14.2.0",
+      "statgpu": "0.3.0",
+      "pandas": "3.0.5"
+    },
+    "nvidia_smi": "name, driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]\nNVIDIA H100 80GB HBM3, 610.57.04, 1980 MHz, 2619 MHz, 700.00 W\n",
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "multiProcessorCount": 132,
+    "l2CacheSize": 52428800,
+    "sharedMemPerBlockOptin": 232448,
+    "totalGlobalMem": 85009367040,
+    "torch_cuda": "13.0",
+    "c_kernel": {
+      "flags": "cc -O3 -march=native -fopenmp -shared -fPIC",
+      "threads_available": 16,
+      "simd_bits": 512
+    },
+    "scipy_array_api": "1"
+  },
+  "kernels": [
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 8.088137787956652e-08,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 8.088137787956652e-08,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 8.088137787956652e-08,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 8.088137787956652e-08,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.1605483181650788e-15,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 2.901370795412697e-16,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.6150020604124382e-07,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.6150020604124382e-07,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.6150020604124382e-07,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.6150020604124382e-07,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "kidney, n = 157",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 6.208055718588554e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 6.208055718588554e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 6.208055718588554e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 6.208055718588554e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 7.343828186242272e-16,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 2.9375312744969086e-16,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.193578680177778e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.193578680177778e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.193578680177778e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.193578680177778e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 158: the unrolled kernel's last 2 draws",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.123696588579958e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.123696588579958e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.123696588579958e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.123696588579958e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.1314265695355131e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 4.525706278142053e-16,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.436719533816992e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.436719533816992e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.436719533816992e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.436719533816992e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 159: the unrolled kernel's last 3 draws",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.804820690197373e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 3: no whole block of 4 draws",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 5.774451806409411e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 5.774451806409411e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 5.774451806409411e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 5.774451806409411e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.5702906505464737e-15,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 6.542877710610307e-16,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.795329913307538e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.795329913307538e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.795329913307538e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 7.795329913307538e-08,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "3 resampled kidney datasets, the last replicates of B = 2,000",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.5015781454375232e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.5015781454375232e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.5015781454375232e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.5015781454375232e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.7082910284556534e-14,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.2327873401226365e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 4.334139911898443e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 4.334139911898443e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 4.334139911898443e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 4.334139911898443e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4 (80 KB of shared memory), the last replicates of B = 10^5",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4228420748455873e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4228420748455873e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4228420748455873e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4228420748455873e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 3.878954873877316e-14,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 2.1352045177306326e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4304010698299396e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4304010698299396e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_shared",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4304010698299396e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.4304010698299396e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,001 (240 KB, above the shared limit)",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.0518821989380666e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.0518821989380666e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.0518821989380666e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 1.0518821989380666e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.4795663847435195e-13,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 2.1468218131572635e-14,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 3.494346941125081e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 3.494346941125081e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 3.494346941125081e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 3.494346941125081e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 300,001: Lemire's retries",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "cuda plain, automatic",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.478550258103657e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "cuda plain, global",
+      "ran": "iid_pairs_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.478550258103657e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.478550258103657e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "cuda unrolled, global",
+      "ran": "iid_pairs_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.478550258103657e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 2.0185969263338196e-13,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 4.4392862743783484e-14,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "pairs",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "cuda plain, automatic",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.3448438917122214e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "cuda plain, global",
+      "ran": "iid_mean_plain_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.3448438917122214e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "cuda unrolled, automatic",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.3448438917122214e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "cuda unrolled, global",
+      "ran": "iid_mean_unrolled_global",
+      "record_kernel_sums_bit_for_bit": true,
+      "draws_bit_for_bit": true,
+      "sums_error": 2.3448438917122214e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "C kernel, scalar",
+      "draws_bit_for_bit": true,
+      "sums_error": 0.0,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "C kernel, simd",
+      "draws_bit_for_bit": true,
+      "sums_error": 1.3136015971041473e-16,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "unrolled = plain, automatic",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "columns": "mean",
+      "method": "unrolled = plain, global",
+      "draws_bit_for_bit": true,
+      "sums_bit_for_bit": true,
+      "passed": true
+    }
+  ],
+  "poisson": [
+    {
+      "case": "kidney",
+      "columns": "pairs",
+      "total_weights_exact": true,
+      "sums_error": 6.401860627325966e-08,
+      "passed": true
+    },
+    {
+      "case": "kidney",
+      "columns": "mean",
+      "total_weights_exact": true,
+      "sums_error": 7.928852073453138e-08,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4",
+      "columns": "pairs",
+      "total_weights_exact": true,
+      "sums_error": 1.3012189393459182e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4",
+      "columns": "mean",
+      "total_weights_exact": true,
+      "sums_error": 5.528911722883693e-09,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6",
+      "columns": "pairs",
+      "total_weights_exact": true,
+      "sums_error": 1.889710043570566e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6",
+      "columns": "mean",
+      "total_weights_exact": true,
+      "sums_error": 5.19376788064478e-09,
+      "passed": true
+    }
+  ],
+  "resident": [
+    {
+      "variant": "plain",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "variant": "unrolled",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    }
+  ],
+  "standard_errors": {
+    "reference": {
+      "method": "fused kernel, plain, B = 1,000,000",
+      "se": 0.05781511092457128,
+      "monte_carlo_se": 4.295839644358206e-05,
+      "casi_se": 0.058,
+      "kidney_correlation": -0.5718387010425371
+    },
+    "methods": [
+      {
+        "method": "fused kernel, plain",
+        "se": 0.059638905633625616,
+        "check": "draws bit for bit, float32 sums in 1e-5; SE against the reference, 4 MC SEs",
+        "check_value": 0.46244996478669376,
+        "check_passed": true,
+        "draws_bit_for_bit": true,
+        "sums_error": 4.562031008816778e-08,
+        "note": "resident and graph: one launch and one copy of the sums"
+      },
+      {
+        "method": "fused kernel, unrolled",
+        "se": 0.059638905633625616,
+        "check": "draws bit for bit, float32 sums in 1e-5; SE against the reference, 4 MC SEs",
+        "check_value": 0.46244996478669376,
+        "check_passed": true,
+        "draws_bit_for_bit": true,
+        "sums_error": 4.562031008816778e-08,
+        "note": "resident and graph: one launch and one copy of the sums"
+      },
+      {
+        "method": "fused kernel, Poisson weights",
+        "se": 0.0573070709178294,
+        "check": "total weights exact, float32 sums in 1e-5; SE against the reference, 4 MC SEs",
+        "check_value": 0.12540929909944667,
+        "check_passed": true,
+        "note": "a different bootstrap: the total weight varies"
+      },
+      {
+        "method": "C kernel, scalar",
+        "se": 0.059638905088062265,
+        "check": "draws bit for bit, float64 sums in 1e-12; SE against the reference, 4 MC SEs",
+        "check_value": 0.46244984096913827,
+        "check_passed": true,
+        "draws_bit_for_bit": true,
+        "sums_error": 1.1605483181650788e-15,
+        "note": ""
+      },
+      {
+        "method": "C kernel, simd",
+        "se": 0.05963890508806224,
+        "check": "draws bit for bit, float64 sums in 1e-12; SE against the reference, 4 MC SEs",
+        "check_value": 0.46244984096913155,
+        "check_passed": true,
+        "draws_bit_for_bit": true,
+        "sums_error": 2.901370795412697e-16,
+        "note": ""
+      },
+      {
+        "method": "torch eager, int64 indices, x[i]",
+        "se": 0.05767699494646227,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.036569265405964946,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "torch eager, int32 indices, x[i]",
+        "se": 0.05726022041595996,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.15133627123678373,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "torch eager, int32 indices, index_select",
+        "se": 0.05886078581249131,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.2745631584979451,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "torch.compile, int64 indices",
+        "se": 0.05723140930792142,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.15020930608599484,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "torch, Poisson weights, W M",
+        "se": 0.057622044623156246,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.05099268527450779,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "torch, multinomial counts by scatter_add_, W M",
+        "se": 0.05835351587575575,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.1441327423077857,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "CuPy, default_rng().integers, take",
+        "se": 0.05677080799445145,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.28479369111428604,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "statgpu 0.3.0, torch backend",
+        "se": 0.05767699494646227,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.036569265405964946,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "NumPy, integers, gather, sums",
+        "se": 0.05657569531969865,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.360242469350118,
+        "check_passed": true,
+        "note": ""
+      },
+      {
+        "method": "SciPy bootstrap, BCa, NumPy",
+        "se": 0.05766618503734182,
+        "check": "SE against the reference, 4 MC SEs; our BCa on its replicates in 1e-12",
+        "check_value": 0.03986053398022772,
+        "check_passed": true,
+        "bca_gap": 4.996003610813204e-16,
+        "note": "SciPy draws on one core; batch = 1,000; includes the interval"
+      },
+      {
+        "method": "SciPy bootstrap, BCa, torch CUDA",
+        "se": 0.05670696397242382,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.31490379760162346,
+        "check_passed": true,
+        "note": "indices drawn on the host by NumPy, copied as int64; batch = 1,000; includes the interval"
+      }
+    ],
+    "passed": true
+  },
+  "intervals": {
+    "kidney_bca_against_scipy": {
+      "ours": [
+        -0.6749060922451909,
+        -0.4424361730955557
+      ],
+      "scipy": [
+        -0.6749060922451909,
+        -0.4424361730955557
+      ],
+      "acceleration": -0.006776395768012957,
+      "gap": 0.0
+    },
+    "gpu_against_numpy_same_replicates": {
+      "datasets": 200,
+      "limit_gaps": {
+        "standard": 3.3306690738754696e-16,
+        "percentile": 0.0,
+        "BCa": 1.887379141862766e-15
+      },
+      "counts_cupy": {
+        "standard": 189,
+        "percentile": 189,
+        "BCa": 191
+      },
+      "counts_numpy": {
+        "standard": 189,
+        "percentile": 189,
+        "BCa": 191
+      }
+    },
+    "gpu_against_c_pipeline": {
+      "datasets": 200,
+      "replicate_gap": 1.5134968767149815e-07,
+      "counts_gpu": {
+        "standard": 189,
+        "percentile": 189,
+        "BCa": 191
+      },
+      "counts_c": {
+        "standard": 189,
+        "percentile": 189,
+        "BCa": 191
+      }
+    },
+    "passed": true
+  },
+  "compilers": {
+    "kidney, correlation": {
+      "n": 157,
+      "B": 2000,
+      "kernels": [
+        "triton_red_fused_index_mul_randint_sum_0",
+        "triton_poi_fused_stack_1",
+        "triton_poi_fused_div_mul_pow_select_sub_2"
+      ],
+      "kernel_count": 3,
+      "buffers": [
+        [
+          1
+        ],
+        [
+          2000
+        ],
+        [
+          2000
+        ],
+        [
+          2000
+        ],
+        [
+          2000
+        ],
+        [
+          2000
+        ],
+        [
+          2000,
+          5
+        ]
+      ],
+      "bxn_buffers": []
+    },
+    "kidney, mean": {
+      "n": 157,
+      "B": 2000,
+      "kernels": [
+        "triton_red_fused_index_mean_randint_0"
+      ],
+      "kernel_count": 1,
+      "buffers": [
+        [
+          1
+        ],
+        [
+          2000
+        ]
+      ],
+      "bxn_buffers": []
+    },
+    "n = 10^4, B = 10^5, correlation": {
+      "n": 10000,
+      "B": 100000,
+      "kernels": [
+        "triton_red_fused_index_mul_randint_sum_0",
+        "triton_poi_fused_stack_1",
+        "triton_poi_fused_div_mul_pow_select_sub_2"
+      ],
+      "kernel_count": 3,
+      "buffers": [
+        [
+          1
+        ],
+        [
+          100000
+        ],
+        [
+          100000
+        ],
+        [
+          100000
+        ],
+        [
+          100000
+        ],
+        [
+          100000
+        ],
+        [
+          100000,
+          5
+        ]
+      ],
+      "bxn_buffers": []
+    },
+    "n = 10^4, B = 10^5, mean": {
+      "n": 10000,
+      "B": 100000,
+      "kernels": [
+        "triton_red_fused_index_mean_randint_0"
+      ],
+      "kernel_count": 1,
+      "buffers": [
+        [
+          1
+        ],
+        [
+          100000
+        ]
+      ],
+      "bxn_buffers": []
+    },
+    "torch_ops_for_int32_gathers": {
+      "x[i], int32": [
+        "aten::_to_copy",
+        "aten::as_strided",
+        "aten::copy_",
+        "aten::empty_strided",
+        "aten::index",
+        "aten::reshape",
+        "aten::to",
+        "aten::view"
+      ],
+      "index_select, int32": [
+        "aten::as_strided",
+        "aten::empty",
+        "aten::expand",
+        "aten::gather",
+        "aten::index_select",
+        "aten::reshape",
+        "aten::resize_",
+        "aten::view"
+      ]
+    }
+  },
+  "attributes": [
+    {
+      "kernel": "iid_pairs_plain_global",
+      "n": "any",
+      "registers_per_thread": 51,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 0,
+      "blocks_per_sm": 4,
+      "occupancy": 0.5
+    },
+    {
+      "kernel": "iid_pairs_plain_shared",
+      "n": 157,
+      "registers_per_thread": 50,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 1256,
+      "blocks_per_sm": 4,
+      "occupancy": 0.5
+    },
+    {
+      "kernel": "iid_pairs_plain_shared",
+      "n": 1000,
+      "registers_per_thread": 50,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 8000,
+      "blocks_per_sm": 4,
+      "occupancy": 0.5
+    },
+    {
+      "kernel": "iid_pairs_plain_shared",
+      "n": 10000,
+      "registers_per_thread": 50,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 80000,
+      "blocks_per_sm": 2,
+      "occupancy": 0.25
+    },
+    {
+      "kernel": "iid_pairs_unrolled_global",
+      "n": "any",
+      "registers_per_thread": 80,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 0,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_pairs_unrolled_shared",
+      "n": 157,
+      "registers_per_thread": 80,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 1256,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_pairs_unrolled_shared",
+      "n": 1000,
+      "registers_per_thread": 80,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 8000,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_pairs_unrolled_shared",
+      "n": 10000,
+      "registers_per_thread": 80,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 80000,
+      "blocks_per_sm": 2,
+      "occupancy": 0.25
+    },
+    {
+      "kernel": "iid_pairs_poisson",
+      "n": "any",
+      "registers_per_thread": 64,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 0,
+      "blocks_per_sm": 4,
+      "occupancy": 0.5
+    },
+    {
+      "kernel": "iid_mean_plain_global",
+      "n": "any",
+      "registers_per_thread": 45,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 0,
+      "blocks_per_sm": 5,
+      "occupancy": 0.625
+    },
+    {
+      "kernel": "iid_mean_plain_shared",
+      "n": 157,
+      "registers_per_thread": 46,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 628,
+      "blocks_per_sm": 5,
+      "occupancy": 0.625
+    },
+    {
+      "kernel": "iid_mean_plain_shared",
+      "n": 1000,
+      "registers_per_thread": 46,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 4000,
+      "blocks_per_sm": 5,
+      "occupancy": 0.625
+    },
+    {
+      "kernel": "iid_mean_plain_shared",
+      "n": 10000,
+      "registers_per_thread": 46,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 40000,
+      "blocks_per_sm": 5,
+      "occupancy": 0.625
+    },
+    {
+      "kernel": "iid_mean_unrolled_global",
+      "n": "any",
+      "registers_per_thread": 76,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 0,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_mean_unrolled_shared",
+      "n": 157,
+      "registers_per_thread": 78,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 628,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_mean_unrolled_shared",
+      "n": 1000,
+      "registers_per_thread": 78,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 4000,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_mean_unrolled_shared",
+      "n": 10000,
+      "registers_per_thread": 78,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 40000,
+      "blocks_per_sm": 3,
+      "occupancy": 0.375
+    },
+    {
+      "kernel": "iid_mean_poisson",
+      "n": "any",
+      "registers_per_thread": 52,
+      "local_bytes_per_thread": 0,
+      "shared_bytes": 0,
+      "blocks_per_sm": 4,
+      "occupancy": 0.5
+    }
+  ],
+  "passed": true,
+  "jax": {
+    "machine": {
+      "date": "2026-10-20T23:03:14",
+      "cpu": "not shown in the container",
+      "logical_cpus": 24,
+      "threads": 16,
+      "predictions_sha256": "",
+      "os": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+      "python": "3.13.3",
+      "cpuinfo": {
+        "vendor_id": "GenuineIntel",
+        "cpu family": "6",
+        "model": "143",
+        "avx512f": true
+      },
+      "cpu_affinity": 24,
+      "cpu_quota": "",
+      "versions": {
+        "numpy": "2.5.3",
+        "scipy": "1.18.1",
+        "jax": "0.11.2",
+        "jaxlib": "0.11.2",
+        "jax-cuda13-plugin": "0.11.2",
+        "pandas": "3.0.5"
+      },
+      "nvidia_smi": "name, driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]\nNVIDIA H100 80GB HBM3, 610.57.04, 1980 MHz, 2619 MHz, 700.00 W\n",
+      "jax_devices": [
+        "cuda:0"
+      ],
+      "scipy_array_api": ""
+    },
+    "fusions": {
+      "kidney, correlation": {
+        "n": 157,
+        "B": 2000,
+        "fusion_count": 4,
+        "fusions": [
+          "%loop_add_fusion",
+          "%loop_select_fusion",
+          "%input_reduce_fusion",
+          "ROOT %loop_multiply_fusion"
+        ],
+        "bxn_buffers": [
+          "%loop_select_fusion"
+        ]
+      },
+      "kidney, mean": {
+        "n": 157,
+        "B": 2000,
+        "fusion_count": 4,
+        "fusions": [
+          "%loop_add_fusion",
+          "%loop_select_fusion",
+          "%input_reduce_fusion",
+          "ROOT %loop_multiply_fusion"
+        ],
+        "bxn_buffers": [
+          "%loop_select_fusion"
+        ]
+      },
+      "n = 10^4, B = 10^5, correlation": {
+        "n": 10000,
+        "B": 100000,
+        "fusion_count": 5,
+        "fusions": [
+          "%loop_add_fusion",
+          "%loop_xor_fusion",
+          "%loop_and_select_fusion",
+          "%input_reduce_fusion",
+          "ROOT %loop_multiply_fusion"
+        ],
+        "bxn_buffers": [
+          "%get-tuple-element.19",
+          "%get-tuple-element.20",
+          "%loop_and_select_fusion"
+        ]
+      },
+      "n = 10^4, B = 10^5, mean": {
+        "n": 10000,
+        "B": 100000,
+        "fusion_count": 5,
+        "fusions": [
+          "%loop_add_fusion",
+          "%loop_xor_fusion",
+          "%loop_select_fusion",
+          "%input_reduce_fusion",
+          "ROOT %loop_multiply_fusion"
+        ],
+        "bxn_buffers": [
+          "%loop_select_fusion"
+        ]
+      }
+    },
+    "standard_errors": {
+      "kidney": {
+        "se": 0.05787922266865447,
+        "monte_carlo_se": 0.0009361254222938153,
+        "check": "SE against the reference, 4 MC SEs",
+        "check_value": 0.046751185413321156,
+        "check_tolerance": 1.0,
+        "reference_se": 0.05770325570449259,
+        "reference": "NumPy index form, B = 2 x 10^5"
+      },
+      "mean, n = 10^4, B = 10^5": {
+        "se": 0.009940206255831035,
+        "monte_carlo_se": 2.2022591300537065e-05,
+        "check": "SE against exact",
+        "check_value": 0.2540243941120897,
+        "check_tolerance": 1.0
+      }
+    },
+    "passed": true
+  },
+  "cupy_build": {
+    "cupy_nvrtc_options": [
+      {
+        "options": [
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/cub",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/thrust",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/libcudacxx",
+          "--std=c++17",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include",
+          "-I/usr/local/lib/python3.13/site-packages/nvidia/cu13/include",
+          "-ftz=true",
+          "-arch=compute_90"
+        ],
+        "builds_iid_source": false
+      },
+      {
+        "options": [
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/cub",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/thrust",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/libcudacxx",
+          "--std=c++17",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include",
+          "-I/usr/local/lib/python3.13/site-packages/nvidia/cu13/include",
+          "-ftz=true",
+          "-arch=sm_90",
+          "--device-as-default-execution-space"
+        ],
+        "builds_iid_source": true
+      }
+    ],
+    "iid_build_options_equal": [
+      true
+    ],
+    "code_sections_equal": {
+      "iid_mean_plain_global": true,
+      "iid_mean_plain_global_record": true,
+      "iid_mean_plain_shared": true,
+      "iid_mean_plain_shared_record": true,
+      "iid_mean_unrolled_global": true,
+      "iid_mean_unrolled_global_record": true,
+      "iid_mean_unrolled_shared": true,
+      "iid_mean_unrolled_shared_record": true,
+      "iid_pairs_plain_global": true,
+      "iid_pairs_plain_global_record": true,
+      "iid_pairs_plain_shared": true,
+      "iid_pairs_plain_shared_record": true,
+      "iid_pairs_unrolled_global": true,
+      "iid_pairs_unrolled_global_record": true,
+      "iid_pairs_unrolled_shared": true,
+      "iid_pairs_unrolled_shared_record": true,
+      "iid_pairs_poisson": true,
+      "iid_mean_poisson": true
+    },
+    "passed": true
+  },
+  "jax_against_fused": {
+    "reference": "fused kernel, plain, B = 1,000,000",
+    "se": 0.05787922266865447,
+    "reference_se": 0.05781511092457128,
+    "gap": 6.411174408319648e-05,
+    "tolerance": 0.0037484423006678984,
+    "passed": true
+  },
+  "returncodes": {
+    "torch": 0,
+    "jax": 0
+  }
+}

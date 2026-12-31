@@ -1,0 +1,106 @@
+{
+  "resampled kidney pairs": {
+    "R": 10000,
+    "n": 157,
+    "B": 2000,
+    "truth": -0.5718387010425371,
+    "replicate_gap": 1.6420103454706236e-07,
+    "gpu_counts": {
+      "standard": 9419,
+      "percentile": 9451,
+      "BCa": 9495
+    },
+    "cpu_counts": {
+      "standard": 9419,
+      "percentile": 9451,
+      "BCa": 9495
+    },
+    "counts_equal": true,
+    "coverage": {
+      "standard": 0.9419,
+      "percentile": 0.9451,
+      "BCa": 0.9495
+    },
+    "monte_carlo_se": {
+      "standard": 0.002339324475142344,
+      "percentile": 0.002277849643852727,
+      "BCa": 0.002189743135621162
+    },
+    "paired_differences": {
+      "percentile - standard": {
+        "difference": 0.0032,
+        "se": 0.0014487843179714502,
+        "a_only": 121,
+        "b_only": 89
+      },
+      "BCa - standard": {
+        "difference": 0.0076,
+        "se": 0.0015408517125278473,
+        "a_only": 157,
+        "b_only": 81
+      },
+      "BCa - percentile": {
+        "difference": 0.0044,
+        "se": 0.0009044689049381411,
+        "a_only": 63,
+        "b_only": 19
+      }
+    }
+  },
+  "scipy_loop": {
+    "datasets": 200,
+    "covered_bca": 195,
+    "gpu_pipeline_covered_bca": 195,
+    "datasets_per_s": 168.27107796903314,
+    "full_study_s_extrapolated": 59.427919050000355,
+    "label": "an extrapolation of the rate on the first datasets, not a run"
+  },
+  "bivariate normal": {
+    "R": 10000,
+    "n": 157,
+    "B": 2000,
+    "truth": -0.5718387010425371,
+    "replicate_gap": 1.696247867721823e-07,
+    "gpu_counts": {
+      "standard": 9385,
+      "percentile": 9409,
+      "BCa": 9418
+    },
+    "cpu_counts": {
+      "standard": 9385,
+      "percentile": 9409,
+      "BCa": 9418
+    },
+    "counts_equal": true,
+    "coverage": {
+      "standard": 0.9385,
+      "percentile": 0.9409,
+      "BCa": 0.9418
+    },
+    "monte_carlo_se": {
+      "standard": 0.002402451872566857,
+      "percentile": 0.002358117681541785,
+      "BCa": 0.0023412125063735677
+    },
+    "paired_differences": {
+      "percentile - standard": {
+        "difference": 0.0024,
+        "se": 0.001318872245518875,
+        "a_only": 99,
+        "b_only": 75
+      },
+      "BCa - standard": {
+        "difference": 0.0033,
+        "se": 0.00148624055926354,
+        "a_only": 127,
+        "b_only": 94
+      },
+      "BCa - percentile": {
+        "difference": 0.0009,
+        "se": 0.0008659786371499012,
+        "a_only": 42,
+        "b_only": 33
+      }
+    }
+  }
+}

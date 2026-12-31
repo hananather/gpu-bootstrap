@@ -1,0 +1,106 @@
+{
+  "n": 10000,
+  "B": 100000,
+  "weights": {
+    "32": {
+      "max_relative_error": 2.9893062033100207e-05,
+      "mean": 0.9993284940719604,
+      "variance": 1.0007370710372925,
+      "frequencies": [
+        0.36851853132247925,
+        0.3672812283039093,
+        0.1839478462934494,
+        0.061219919472932816,
+        0.015357226133346558,
+        0.003075976390391588,
+        0.0005187499918974936,
+        7.382812327705324e-05
+      ],
+      "poisson_pmf": [
+        0.36787944117144233,
+        0.36787944117144233,
+        0.18393972058572117,
+        0.06131324019524039,
+        0.015328310048810098,
+        0.0030656620097620196,
+        0.0005109436682936699,
+        7.299195261338141e-05
+      ],
+      "se": 0.006604739023281244
+    },
+    "16": {
+      "max_relative_error": 2.956622381118581e-05,
+      "mean": 0.9994540810585022,
+      "variance": 0.9993301033973694,
+      "frequencies": [
+        0.3681288957595825,
+        0.36779841780662537,
+        0.18380390107631683,
+        0.06134316325187683,
+        0.015277343802154064,
+        0.0030539061408489943,
+        0.0005208984366618097,
+        7.343749894062057e-05
+      ],
+      "poisson_pmf": [
+        0.36787944117144233,
+        0.36787944117144233,
+        0.18393972058572117,
+        0.06131324019524039,
+        0.015328310048810098,
+        0.0030656620097620196,
+        0.0005109436682936699,
+        7.299195261338141e-05
+      ],
+      "se": 0.006578909983961944
+    }
+  },
+  "multinomial_se": 0.006568588516231503,
+  "device_s": {
+    "32 bits, product": 0.0026974079608917236,
+    "32 bits, products alone": 0.00032812801003456114,
+    "32 bits, generator alone": 0.00270361590385437,
+    "16 bits, product": 0.0020936639308929443,
+    "16 bits, products alone": 0.0003518719971179962,
+    "16 bits, generator alone": 0.0022904961109161378,
+    "v4 fused multinomial, unrolled": 0.0015959039926528931,
+    "v4 fused Poisson": 0.002099200010299683
+  },
+  "features": {
+    "16": {
+      "device_s": 0.002095200061798096,
+      "weights_per_s": 477281391039.00287,
+      "tensor_tflops": 30.546009026496183
+    },
+    "64": {
+      "device_s": 0.002467839956283569,
+      "weights_per_s": 405212662779.7796,
+      "tensor_tflops": 103.73444167162357
+    },
+    "128": {
+      "device_s": 0.0026497280597686766,
+      "weights_per_s": 377397218674.31964,
+      "tensor_tflops": 193.22737596125165
+    },
+    "256": {
+      "device_s": 0.004092671871185303,
+      "weights_per_s": 244339158250.27628,
+      "tensor_tflops": 250.2032980482829
+    }
+  },
+  "configs": {
+    "(10000, 16, 32, 0, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 0, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 32, 1, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 128, BN: 128, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 32, 2, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 1, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 128, BN: 128, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 2, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 64, 16, 0, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 128, 16, 0, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 256, 16, 0, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 1, maxnreg: None"
+  },
+  "machine": {
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "torch": "2.14.1+cu130"
+  }
+}

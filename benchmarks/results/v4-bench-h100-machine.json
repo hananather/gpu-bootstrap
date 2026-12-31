@@ -1,0 +1,39 @@
+{
+  "date": "2026-10-20T23:10:51",
+  "cpu": "not shown in the container",
+  "logical_cpus": 32,
+  "threads": 16,
+  "predictions_sha256": "e35844c6cae55dd41368298dfb11a169d51dfef69e9635b6a9dfe7e2c8c3cfe1",
+  "os": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+  "python": "3.13.3",
+  "cpuinfo": {
+    "vendor_id": "GenuineIntel",
+    "cpu family": "6",
+    "model": "143",
+    "avx512f": true
+  },
+  "cpu_affinity": 32,
+  "cpu_quota": "",
+  "versions": {
+    "numpy": "2.5.3",
+    "scipy": "1.18.1",
+    "torch": "2.14.1",
+    "triton": "3.8.0",
+    "cupy-cuda13x": "14.2.0",
+    "statgpu": "0.3.0",
+    "pandas": "3.0.5"
+  },
+  "nvidia_smi": "name, driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]\nNVIDIA H100 80GB HBM3, 610.57.04, 1980 MHz, 2619 MHz, 700.00 W\n",
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "multiProcessorCount": 132,
+  "l2CacheSize": 52428800,
+  "sharedMemPerBlockOptin": 232448,
+  "totalGlobalMem": 85009367040,
+  "torch_cuda": "13.0",
+  "c_kernel": {
+    "flags": "cc -O3 -march=native -fopenmp -shared -fPIC",
+    "threads_available": 16,
+    "simd_bits": 512
+  },
+  "scipy_array_api": "1"
+}

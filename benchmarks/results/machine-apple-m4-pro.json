@@ -1,0 +1,17 @@
+{
+  "date": "2026-10-19T19:36:36",
+  "device": "mps",
+  "chip": "Apple M4 Pro",
+  "cpu_cores": "14 (10 Performance and 4 Efficiency)",
+  "memory": "48 GB",
+  "gpu": "Apple M4 Pro",
+  "gpu_cores": "20",
+  "os": "macOS 26.6.2",
+  "python": "3.13.9",
+  "numpy": "2.5.3",
+  "torch": "2.14.1",
+  "blas": "accelerate unknown",
+  "threads": 7,
+  "budget_s": 90.0,
+  "smoke": false
+}

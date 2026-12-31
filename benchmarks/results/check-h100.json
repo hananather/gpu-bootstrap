@@ -1,0 +1,993 @@
+{
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "c_kernel": {
+    "flags": "cc -O3 -march=native -fopenmp -shared -fPIC",
+    "openmp": true,
+    "threads": 16,
+    "march_native": "sapphirerapids",
+    "simd_bits": 512,
+    "vectorized": {
+      "scalar": [],
+      "simd": []
+    }
+  },
+  "versions": {
+    "numpy": "2.5.3",
+    "torch": "2.14.1+cu130",
+    "cupy": "14.2.0"
+  },
+  "shared_limit_bytes": 232448,
+  "cupy_build": {
+    "cupy_nvrtc_options": [
+      {
+        "options": [
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/cub",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/thrust",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/libcudacxx",
+          "--std=c++17",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include",
+          "-I/usr/local/lib/python3.13/site-packages/nvidia/cu13/include",
+          "-ftz=true",
+          "-arch=compute_90"
+        ],
+        "builds_cuda_kernel": false
+      },
+      {
+        "options": [
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/cub",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/thrust",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/libcudacxx",
+          "--std=c++17",
+          "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include",
+          "-I/usr/local/lib/python3.13/site-packages/nvidia/cu13/include",
+          "-ftz=true",
+          "-arch=sm_90",
+          "--device-as-default-execution-space"
+        ],
+        "builds_cuda_kernel": true
+      }
+    ],
+    "sass_mode_options": [
+      "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/cub",
+      "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/thrust",
+      "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include/cupy/_cccl/libcudacxx",
+      "--std=c++17",
+      "-I/usr/local/lib/python3.13/site-packages/cupy/_core/include",
+      "-I/usr/local/lib/python3.13/site-packages/nvidia/cu13/include",
+      "-ftz=true",
+      "-arch=sm_90",
+      "--device-as-default-execution-space",
+      "--ptxas-options=-v"
+    ],
+    "kernel_build_options_equal": [
+      true
+    ],
+    "code_sections_equal": {
+      "rao_wu_philox": true,
+      "rao_wu_philox_warp": true,
+      "rao_wu_philox_warp_shared": true
+    },
+    "code_bytes_cupy_and_sass_mode": {
+      "rao_wu_philox": [
+        6016,
+        6016
+      ],
+      "rao_wu_philox_warp": [
+        4480,
+        4480
+      ],
+      "rao_wu_philox_warp_shared": [
+        4864,
+        4864
+      ]
+    },
+    "passed": true
+  },
+  "kernel_checks": [
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.9252721662358084e-07,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.9252721662358084e-07,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.9252721662358084e-07,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.9252721662358084e-07,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.9252721662358084e-07,
+      "passed": true,
+      "ran_as": "warp_shared"
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 7.16527938422413e-16,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 3.3836041536613945e-16,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.4704337783527014e-06,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 9.532682269242455e-07,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 6.448304238497695e-07,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.4704337783527014e-06,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.4704337783527014e-06,
+      "passed": true,
+      "ran_as": "warp"
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.0716198807789844e-14,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.3298415387980168e-14,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 5.48362770782824e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.3453212777663626e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.1886640510865223e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 5.48362770782824e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 5.48362770782824e-07,
+      "passed": true,
+      "ran_as": "warp_shared"
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 5.1772095216099985e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.6029593158556736e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.2054762619361473e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.011211892716818e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.9262136066311165e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.2054762619361473e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.2054762619361473e-07,
+      "passed": true,
+      "ran_as": "warp_shared"
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.6469544333395213e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.5881726600037128e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2475060947774771e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.1203596715370969e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.0423273363602453e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2475060947774771e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2475060947774771e-06,
+      "passed": true,
+      "ran_as": "warp"
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 6.048423720898371e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.4561020068829411e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2722230726795393e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.912545521210106e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.604254386987351e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2722230726795393e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2722230726795393e-06,
+      "passed": true,
+      "ran_as": "warp"
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.2656886675213259e-14,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.7921255469328506e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, 32 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 3.5383757529014997e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, 256 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 1.3000058131696015e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, 1024 threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 8.033213908545967e-07,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda warp",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 3.5383757529014997e-06,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda warp_shared",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 3.5383757529014997e-06,
+      "passed": true,
+      "ran_as": "warp"
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "C kernel, scalar, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 7.287873350777947e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "C kernel, simd, all threads",
+      "indices_bit_for_bit": true,
+      "deviation_error_se": 2.8302420779720185e-15,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, 32 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, 256 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, 1024 threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda warp",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda warp_shared",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "C kernel, scalar, all threads",
+      "batch_invariance": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "C kernel, simd, all threads",
+      "batch_invariance": true,
+      "passed": true
+    }
+  ],
+  "library_port": {
+    "variance_over_exact": 1.001901091214545,
+    "tolerance": 0.060001500056252335,
+    "passed": true
+  },
+  "device_refit": [
+    {
+      "duplicate_column": false,
+      "solve": "pinv",
+      "beta_error": 2.074250365750519e-12,
+      "totals_error": 6.151140139494273e-15,
+      "passed": true
+    },
+    {
+      "duplicate_column": false,
+      "solve": "solve",
+      "beta_error": 2.065790360237635e-12,
+      "totals_error": 7.43262766855558e-15,
+      "passed": true
+    },
+    {
+      "duplicate_column": true,
+      "solve": "pinv",
+      "beta_error": 1.2018830527635966e-12,
+      "totals_error": 9.103307624493563e-15,
+      "passed": true
+    }
+  ],
+  "attributes": [
+    {
+      "variant": "block",
+      "group_size": 32,
+      "shared_bytes": 0,
+      "registers_per_thread": 36,
+      "local_bytes_per_thread": 0,
+      "static_shared_bytes": 128,
+      "blocks_per_sm": 32,
+      "occupancy": 0.5
+    },
+    {
+      "variant": "block",
+      "group_size": 256,
+      "shared_bytes": 0,
+      "registers_per_thread": 36,
+      "local_bytes_per_thread": 0,
+      "static_shared_bytes": 128,
+      "blocks_per_sm": 6,
+      "occupancy": 0.75
+    },
+    {
+      "variant": "block",
+      "group_size": 1024,
+      "shared_bytes": 0,
+      "registers_per_thread": 36,
+      "local_bytes_per_thread": 0,
+      "static_shared_bytes": 128,
+      "blocks_per_sm": 1,
+      "occupancy": 0.5
+    },
+    {
+      "variant": "warp",
+      "group_size": 256,
+      "shared_bytes": 0,
+      "registers_per_thread": 37,
+      "local_bytes_per_thread": 0,
+      "static_shared_bytes": 0,
+      "blocks_per_sm": 6,
+      "occupancy": 0.75
+    },
+    {
+      "variant": "warp_shared",
+      "group_size": 256,
+      "shared_bytes": 40000,
+      "registers_per_thread": 39,
+      "local_bytes_per_thread": 0,
+      "static_shared_bytes": 0,
+      "blocks_per_sm": 5,
+      "occupancy": 0.625
+    },
+    {
+      "variant": "warp_shared",
+      "group_size": 256,
+      "shared_bytes": 120000,
+      "registers_per_thread": 39,
+      "local_bytes_per_thread": 0,
+      "static_shared_bytes": 0,
+      "blocks_per_sm": 1,
+      "occupancy": 0.125
+    }
+  ],
+  "resident_checks": [
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "four strata of 30 to 75",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "a stratum of 300,001",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 30,000 in 4 strata: shared memory above 48 KB",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^4, the last replicates of B = 10^5",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the first replicates",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^5, the last replicates of B = 10^4",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda block, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda warp, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    },
+    {
+      "case": "n = 10^6, the last replicates of B = 10^3",
+      "method": "cuda warp_shared, resident and graph",
+      "resident_bit_for_bit": true,
+      "graph_bit_for_bit": true,
+      "graph_replayed_twice": true,
+      "passed": true
+    }
+  ],
+  "passed": true
+}

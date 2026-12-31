@@ -1,0 +1,284 @@
+{
+  "R": 10000,
+  "B": 2000,
+  "n": 157,
+  "truth": -0.5718387010425371,
+  "resampled kidney pairs": {
+    "v4_independent_counts": {
+      "standard": 9419,
+      "percentile": 9451,
+      "BCa": 9495
+    },
+    "v4_stage_s": {
+      "fused kernel, sums on the device": 0.014283074999999812,
+      "sums to coverage": 0.009935299000000342
+    },
+    "shared": {
+      "float64": {
+        "counts": {
+          "standard": 9428,
+          "percentile": 9460,
+          "BCa": 9504
+        },
+        "max_replicate_error_vs_float64": 0.0,
+        "stage_s": {
+          "make W (B x n counts)": 3.9482999998341484e-05,
+          "features Phi (n x 5R)": 0.00014606699999930584,
+          "T = W Phi": 0.0009108639999979573,
+          "sums to coverage": 0.00953673400000099
+        },
+        "whole_s": 0.01134316699999971,
+        "whole_from_host_s": 0.013905337000000628
+      },
+      "float32": {
+        "counts": {
+          "standard": 9428,
+          "percentile": 9460,
+          "BCa": 9504
+        },
+        "max_replicate_error_vs_float64": 7.850311865009729e-07,
+        "stage_s": {
+          "make W (B x n counts)": 3.9362000002540753e-05,
+          "features Phi (n x 5R)": 0.00014429199999810294,
+          "T = W Phi": 0.0008408580000001109,
+          "sums to coverage": 0.009961591999999797
+        },
+        "whole_s": 0.011470874999996994,
+        "whole_from_host_s": 0.01406948500000027
+      },
+      "tf32": {
+        "counts": {
+          "standard": 9429,
+          "percentile": 9459,
+          "BCa": 9503
+        },
+        "max_replicate_error_vs_float64": 0.0002984469107759624,
+        "stage_s": {
+          "make W (B x n counts)": 3.99850000007973e-05,
+          "features Phi (n x 5R)": 0.0001439389999973173,
+          "T = W Phi": 0.00042349900000004936,
+          "sums to coverage": 0.009948994999998462
+        },
+        "whole_s": 0.011012103000002327,
+        "whole_from_host_s": 0.013213612999997792
+      }
+    },
+    "blocks": {
+      "G": 10,
+      "counts": {
+        "standard": 9436,
+        "percentile": 9450,
+        "BCa": 9501
+      },
+      "block_coverage": {
+        "standard": [
+          0.937,
+          0.943,
+          0.937,
+          0.949,
+          0.949,
+          0.949,
+          0.94,
+          0.941,
+          0.948,
+          0.943
+        ],
+        "percentile": [
+          0.939,
+          0.945,
+          0.939,
+          0.954,
+          0.95,
+          0.953,
+          0.934,
+          0.946,
+          0.949,
+          0.941
+        ],
+        "BCa": [
+          0.948,
+          0.948,
+          0.945,
+          0.957,
+          0.956,
+          0.956,
+          0.942,
+          0.952,
+          0.952,
+          0.945
+        ]
+      },
+      "between_block_sd": {
+        "standard": 0.004880801391392805,
+        "percentile": 0.006633249580710785,
+        "BCa": 0.005279941077112303
+      },
+      "binomial_sd": {
+        "standard": 0.00729513810698605,
+        "percentile": 0.007209368904418752,
+        "BCa": 0.006885491267876247
+      }
+    },
+    "cpu": {
+      "counts": {
+        "standard": 9425,
+        "percentile": 9459,
+        "BCa": 9505
+      },
+      "stage_s": {
+        "T = W Phi, float64": 0.2516440220000007,
+        "T = W Phi, float32": 0.1306420440000018,
+        "sums to coverage": 1.4874477880000043
+      },
+      "whole_s": 2.1181160289999994
+    }
+  },
+  "bivariate normal": {
+    "v4_independent_counts": {
+      "standard": 9385,
+      "percentile": 9409,
+      "BCa": 9418
+    },
+    "v4_stage_s": {
+      "fused kernel, sums on the device": 0.014270790000004752,
+      "sums to coverage": 0.00996142099999986
+    },
+    "shared": {
+      "float64": {
+        "counts": {
+          "standard": 9395,
+          "percentile": 9409,
+          "BCa": 9425
+        },
+        "max_replicate_error_vs_float64": 0.0,
+        "stage_s": {
+          "make W (B x n counts)": 3.359700000515886e-05,
+          "features Phi (n x 5R)": 0.00014181000000235144,
+          "T = W Phi": 0.0009100170000024832,
+          "sums to coverage": 0.009593871999996395
+        },
+        "whole_s": 0.011509447999998201,
+        "whole_from_host_s": 0.013105619000000956
+      },
+      "float32": {
+        "counts": {
+          "standard": 9395,
+          "percentile": 9409,
+          "BCa": 9425
+        },
+        "max_replicate_error_vs_float64": 7.031147544189764e-07,
+        "stage_s": {
+          "make W (B x n counts)": 3.94580000033784e-05,
+          "features Phi (n x 5R)": 0.00014515000000159262,
+          "T = W Phi": 0.0008407549999986941,
+          "sums to coverage": 0.00994753300000184
+        },
+        "whole_s": 0.01142428699999698,
+        "whole_from_host_s": 0.013149318000003518
+      },
+      "tf32": {
+        "counts": {
+          "standard": 9395,
+          "percentile": 9410,
+          "BCa": 9425
+        },
+        "max_replicate_error_vs_float64": 0.00022314069242579393,
+        "stage_s": {
+          "make W (B x n counts)": 3.362799999706567e-05,
+          "features Phi (n x 5R)": 0.00014217199999677632,
+          "T = W Phi": 0.0004233450000015182,
+          "sums to coverage": 0.0099373199999917
+        },
+        "whole_s": 0.010990436000000159,
+        "whole_from_host_s": 0.01268425499999637
+      }
+    },
+    "blocks": {
+      "G": 10,
+      "counts": {
+        "standard": 9395,
+        "percentile": 9418,
+        "BCa": 9419
+      },
+      "block_coverage": {
+        "standard": [
+          0.946,
+          0.942,
+          0.926,
+          0.943,
+          0.954,
+          0.91,
+          0.934,
+          0.955,
+          0.941,
+          0.944
+        ],
+        "percentile": [
+          0.946,
+          0.946,
+          0.933,
+          0.951,
+          0.951,
+          0.911,
+          0.938,
+          0.954,
+          0.944,
+          0.944
+        ],
+        "BCa": [
+          0.943,
+          0.947,
+          0.931,
+          0.945,
+          0.957,
+          0.912,
+          0.939,
+          0.954,
+          0.945,
+          0.946
+        ]
+      },
+      "between_block_sd": {
+        "standard": 0.013401906995316385,
+        "percentile": 0.012488216668345998,
+        "BCa": 0.01273184982632136
+      },
+      "binomial_sd": {
+        "standard": 0.007539214150029166,
+        "percentile": 0.007403564006611952,
+        "BCa": 0.007397593527627754
+      }
+    },
+    "cpu": {
+      "counts": {
+        "standard": 9382,
+        "percentile": 9410,
+        "BCa": 9417
+      },
+      "stage_s": {
+        "T = W Phi, float64": 0.2681333069999994,
+        "T = W Phi, float32": 0.14741336999999533,
+        "sums to coverage": 1.3829464049999984
+      },
+      "whole_s": 2.0246034719999955
+    }
+  },
+  "machine": {
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "torch": "2.14.1+cu130",
+    "cupy": "14.2.0",
+    "numpy": "2.5.3",
+    "threads": 16,
+    "logical_cpus": 32,
+    "blas": {
+      "name": "scipy-openblas",
+      "found": true,
+      "version": "0.3.34.106.0",
+      "detection method": "pkgconfig",
+      "include directory": "/opt/_internal/cpython-3.13.14/lib/python3.13/site-packages/scipy_openblas64/include",
+      "lib directory": "/opt/_internal/cpython-3.13.14/lib/python3.13/site-packages/scipy_openblas64/lib",
+      "openblas configuration": "OpenBLAS 0.3.34.106.0  USE64BITINT DYNAMIC_ARCH NO_AFFINITY Haswell MAX_THREADS=64",
+      "pc file directory": "/project/.openblas"
+    }
+  }
+}

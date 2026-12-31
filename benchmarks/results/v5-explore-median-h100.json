@@ -1,0 +1,33 @@
+{
+  "n": 10000,
+  "B": 100000,
+  "windows": [
+    254,
+    510
+  ],
+  "standard_errors": {
+    "index": 0.012058706352927964,
+    "counts": 0.01207057616094238,
+    "monte_carlo_se": 2.6964221947302288e-05
+  },
+  "generic": {
+    "254": {
+      "se": 0.011834619333438401,
+      "outside_window": 1085,
+      "device_s": 0.004779583930969238
+    },
+    "510": {
+      "se": 0.012011623787325634,
+      "outside_window": 0,
+      "device_s": 0.009017024040222168
+    }
+  },
+  "device_s": {
+    "index form: randint, gather, torch.median": 0.037526561737060544,
+    "multinomial counts, cumsum, searchsorted": 0.025672000885009767
+  },
+  "machine": {
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "torch": "2.14.1+cu130"
+  }
+}

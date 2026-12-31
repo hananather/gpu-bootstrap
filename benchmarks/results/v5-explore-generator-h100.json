@@ -1,0 +1,74 @@
+{
+  "n": 10000,
+  "B": 100000,
+  "same_weights": {
+    "10": true,
+    "7": true
+  },
+  "variants": {
+    "10 rounds, compares": {
+      "device_s": 0.002050623893737793,
+      "generator_alone_s": 0.0023022079467773437,
+      "se": 0.006578909983961944
+    },
+    "10 rounds, search": {
+      "device_s": 0.001906335949897766,
+      "generator_alone_s": 0.00219651198387146,
+      "se": 0.006578909983961944
+    },
+    "7 rounds, compares": {
+      "device_s": 0.0019373760223388673,
+      "generator_alone_s": 0.002248575925827026,
+      "se": 0.006591285353199835
+    },
+    "7 rounds, search": {
+      "device_s": 0.0017960640192031861,
+      "generator_alone_s": 0.002109760046005249,
+      "se": 0.006591285353199835
+    }
+  },
+  "v4_unrolled_s": 0.001590880036354065,
+  "v4_poisson_s": 0.0020992960929870604,
+  "multinomial_se": 0.006568588516231503,
+  "features": {
+    "16": {
+      "device_s": 0.0018511680364608765,
+      "tensor_tflops": 34.572766350459084
+    },
+    "64": {
+      "device_s": 0.002052544116973877,
+      "tensor_tflops": 124.72326313620383
+    },
+    "128": {
+      "device_s": 0.0026588480472564697,
+      "tensor_tflops": 192.56459598295086
+    },
+    "256": {
+      "device_s": 0.003999039888381958,
+      "tensor_tflops": 256.06146189612485
+    },
+    "512": {
+      "device_s": 0.007933055877685547,
+      "tensor_tflops": 258.16028924751504
+    },
+    "1024": {
+      "device_s": 0.015108896255493163,
+      "tensor_tflops": 271.0985588051021
+    }
+  },
+  "configs": {
+    "(10000, 16, 16, 16, 0, 10, False, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 16, 2, 10, False, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 1, maxnreg: None",
+    "(10000, 16, 16, 16, 0, 10, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 16, 2, 10, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 16, 0, 7, False, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 1, maxnreg: None",
+    "(10000, 16, 16, 16, 2, 7, False, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 8, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 16, 0, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 16, 16, 16, 2, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 1, maxnreg: None",
+    "(10000, 64, 64, 16, 0, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 128, 128, 16, 0, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 64, BN: 64, num_warps: 4, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 256, 256, 16, 0, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 128, BN: 64, num_warps: 8, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 512, 256, 16, 0, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 128, BN: 64, num_warps: 8, num_ctas: 1, num_stages: 2, maxnreg: None",
+    "(10000, 1024, 256, 16, 0, 7, True, 'torch.float16', 'torch.float16', 'torch.float32')": "BB: 128, BN: 64, num_warps: 8, num_ctas: 1, num_stages: 2, maxnreg: None"
+  }
+}

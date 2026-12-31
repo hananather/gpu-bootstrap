@@ -1,0 +1,253 @@
+{
+  "R": 10000,
+  "B": 2000,
+  "n": 157,
+  "truth": -0.5718387010425371,
+  "seeds": 20,
+  "resampled kidney pairs": {
+    "blocks": {
+      "1": {
+        "counts": {
+          "standard": 9428,
+          "percentile": 9460,
+          "BCa": 9504
+        },
+        "resampling_s": 0.0009910450000001347,
+        "whole_s": 0.005886053999999419,
+        "whole_from_host_s": 0.007955598999999758
+      },
+      "10": {
+        "counts": {
+          "standard": 9438,
+          "percentile": 9458,
+          "BCa": 9512
+        },
+        "resampling_s": 0.001388326000000717,
+        "whole_s": 0.005475905000000836,
+        "whole_from_host_s": 0.0078124660000007395
+      },
+      "100": {
+        "counts": {
+          "standard": 9433,
+          "percentile": 9454,
+          "BCa": 9501
+        },
+        "resampling_s": 0.0018525539999991736,
+        "whole_s": 0.0059003040000007445,
+        "whole_from_host_s": 0.007997641999999416
+      },
+      "1000": {
+        "counts": {
+          "standard": 9431,
+          "percentile": 9453,
+          "BCa": 9505
+        },
+        "resampling_s": 0.0065762390000010384,
+        "whole_s": 0.010770229000000242,
+        "whole_from_host_s": 0.0129052449999989
+      }
+    },
+    "sums_to_coverage": {
+      "torch_float32_s": 0.00404083200000116,
+      "cupy_float64_s": 0.009975468000000376,
+      "torch_counts": {
+        "standard": 9428,
+        "percentile": 9459,
+        "BCa": 9508
+      },
+      "cupy_counts": {
+        "standard": 9428,
+        "percentile": 9459,
+        "BCa": 9508
+      },
+      "sort_s": 0.0020899310000004334
+    },
+    "seed_spread": {
+      "shared, G = 1": {
+        "standard": {
+          "mean": 0.943055,
+          "sd": 0.00035463101654358557
+        },
+        "percentile": {
+          "mean": 0.94575,
+          "sd": 0.0008062257748298549
+        },
+        "BCa": {
+          "mean": 0.950045,
+          "sd": 0.0008611345026062695
+        }
+      },
+      "shared, G = 100": {
+        "standard": {
+          "mean": 0.9430799999999999,
+          "sd": 0.0004360106227580869
+        },
+        "percentile": {
+          "mean": 0.945865,
+          "sd": 0.0004344082484435458
+        },
+        "BCa": {
+          "mean": 0.9503299999999999,
+          "sd": 0.0006465291950097845
+        }
+      },
+      "independent (fused kernel)": {
+        "standard": {
+          "mean": 0.9429850000000001,
+          "sd": 0.00040558599581346497
+        },
+        "percentile": {
+          "mean": 0.9456049999999999,
+          "sd": 0.0006708007783317833
+        },
+        "BCa": {
+          "mean": 0.95015,
+          "sd": 0.0006549407365716783
+        }
+      }
+    },
+    "binomial_se": {
+      "standard": 0.0023187127846070097,
+      "percentile": 0.0022679546727172495,
+      "BCa": 0.0021763496387299528
+    },
+    "cpu": {
+      "counts": {
+        "standard": 9423,
+        "percentile": 9462,
+        "BCa": 9492
+      },
+      "resampling_s": 1.0312638590000027,
+      "sums_to_coverage_s": 0.9826709949999994,
+      "sort_s": 0.5414889839999972,
+      "whole_s": 1.9350442399999963
+    }
+  },
+  "bivariate normal": {
+    "blocks": {
+      "1": {
+        "counts": {
+          "standard": 9395,
+          "percentile": 9409,
+          "BCa": 9425
+        },
+        "resampling_s": 0.0009886380000025952,
+        "whole_s": 0.005813270000004422,
+        "whole_from_host_s": 0.00813974199999734
+      },
+      "10": {
+        "counts": {
+          "standard": 9400,
+          "percentile": 9413,
+          "BCa": 9418
+        },
+        "resampling_s": 0.001388291999994351,
+        "whole_s": 0.005449188000000049,
+        "whole_from_host_s": 0.007751718999998047
+      },
+      "100": {
+        "counts": {
+          "standard": 9387,
+          "percentile": 9411,
+          "BCa": 9419
+        },
+        "resampling_s": 0.001854516999998168,
+        "whole_s": 0.00594414700000101,
+        "whole_from_host_s": 0.008149013000000593
+      },
+      "1000": {
+        "counts": {
+          "standard": 9386,
+          "percentile": 9419,
+          "BCa": 9427
+        },
+        "resampling_s": 0.006585594000000583,
+        "whole_s": 0.010733233999999925,
+        "whole_from_host_s": 0.012966845000001115
+      }
+    },
+    "sums_to_coverage": {
+      "torch_float32_s": 0.003981379000002505,
+      "cupy_float64_s": 0.010049820999995518,
+      "torch_counts": {
+        "standard": 9384,
+        "percentile": 9412,
+        "BCa": 9422
+      },
+      "cupy_counts": {
+        "standard": 9384,
+        "percentile": 9412,
+        "BCa": 9422
+      },
+      "sort_s": 0.0020891460000029838
+    },
+    "seed_spread": {
+      "shared, G = 1": {
+        "standard": {
+          "mean": 0.93885,
+          "sd": 0.0004968320694793744
+        },
+        "percentile": {
+          "mean": 0.9411950000000001,
+          "sd": 0.0006962115528456774
+        },
+        "BCa": {
+          "mean": 0.9422,
+          "sd": 0.000641544189723842
+        }
+      },
+      "shared, G = 100": {
+        "standard": {
+          "mean": 0.938875,
+          "sd": 0.00044941482419978793
+        },
+        "percentile": {
+          "mean": 0.94135,
+          "sd": 0.0005345928111041249
+        },
+        "BCa": {
+          "mean": 0.94206,
+          "sd": 0.0006854886846929753
+        }
+      },
+      "independent (fused kernel)": {
+        "standard": {
+          "mean": 0.9386549999999999,
+          "sd": 0.000547217843661053
+        },
+        "percentile": {
+          "mean": 0.9413549999999999,
+          "sd": 0.0006210983480051584
+        },
+        "BCa": {
+          "mean": 0.94224,
+          "sd": 0.0005761944116355174
+        }
+      }
+    },
+    "binomial_se": {
+      "standard": 0.002399620615326516,
+      "percentile": 0.0023495906872261826,
+      "BCa": 0.0023328905332226806
+    },
+    "cpu": {
+      "counts": {
+        "standard": 9384,
+        "percentile": 9413,
+        "BCa": 9415
+      },
+      "resampling_s": 1.4582856520000007,
+      "sums_to_coverage_s": 1.0887781369999914,
+      "sort_s": 0.5859934940000073,
+      "whole_s": 2.779673490999997
+    }
+  },
+  "machine": {
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "torch": "2.14.1+cu130",
+    "cupy": "14.2.0",
+    "numpy": "2.5.3",
+    "threads": 16,
+    "logical_cpus": 32
+  }
+}

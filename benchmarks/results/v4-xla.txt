@@ -1,0 +1,42 @@
+// kidney, correlation: the entry computation, without metadata
+
+ENTRY %main.15 (key.1: u32[2], x.1: f32[157], y.1: f32[157]) -> f32[2000] {
+  %y.1 = f32[157]{0} parameter(2)
+  %key.1 = u32[2]{0} parameter(0)
+  %x.1 = f32[157]{0} parameter(1)
+  %loop_add_fusion = (u32[2]{0}, u32[2]{0}) fusion(%key.1), kind=kLoop, calls=%fused_add
+  %get-tuple-element.20 = u32[2]{0} get-tuple-element(%loop_add_fusion), index=1
+  %get-tuple-element.19 = u32[2]{0} get-tuple-element(%loop_add_fusion), index=0
+  %loop_select_fusion = s32[2000,157]{1,0} fusion(%get-tuple-element.20, %get-tuple-element.19), kind=kLoop, calls=%fused_select
+  %input_reduce_fusion = (f32[2000]{0}, f32[2000]{0}, f32[2000]{0}, f32[2000]{0}, f32[2000]{0}) fusion(%x.1, %loop_select_fusion, %y.1), kind=kInput, calls=%fused_reduce
+  %get-tuple-element.18 = f32[2000]{0} get-tuple-element(%input_reduce_fusion), index=4
+  %get-tuple-element.17 = f32[2000]{0} get-tuple-element(%input_reduce_fusion), index=3
+  %get-tuple-element.16 = f32[2000]{0} get-tuple-element(%input_reduce_fusion), index=2
+  %get-tuple-element.15 = f32[2000]{0} get-tuple-element(%input_reduce_fusion), index=1
+  %get-tuple-element.14 = f32[2000]{0} get-tuple-element(%input_reduce_fusion), index=0
+  ROOT %loop_multiply_fusion = f32[2000]{0} fusion(%get-tuple-element.17, %get-tuple-element.18, %get-tuple-element.14, %get-tuple-element.16, %get-tuple-element.15), kind=kLoop, calls=%fused_multiply
+}
+
+// n = 10^4, B = 10^5, correlation: the entry computation, without metadata
+
+ENTRY %main.15 (key.1: u32[2], x.1: f32[10000], y.1: f32[10000]) -> f32[100000] {
+  %y.1 = f32[10000]{0} parameter(2)
+  %key.1 = u32[2]{0} parameter(0)
+  %x.1 = f32[10000]{0} parameter(1)
+  %loop_add_fusion = (u32[2]{0}, u32[2]{0}) fusion(%key.1), kind=kLoop, calls=%fused_add
+  %get-tuple-element.24 = u32[2]{0} get-tuple-element(%loop_add_fusion), index=1
+  %get-tuple-element.23 = u32[2]{0} get-tuple-element(%loop_add_fusion), index=0
+  %loop_xor_fusion = (u32[], u32[]) fusion(%get-tuple-element.24, %get-tuple-element.23), kind=kLoop, calls=%fused_xor
+  %get-tuple-element.22 = u32[] get-tuple-element(%loop_xor_fusion), index=1
+  %get-tuple-element.21 = u32[] get-tuple-element(%loop_xor_fusion), index=0
+  %loop_and_select_fusion = (pred[100000,10000]{1,0}, s32[100000,10000]{1,0}) fusion(%get-tuple-element.22, %get-tuple-element.24, %get-tuple-element.23, %get-tuple-element.21), kind=kLoop, calls=%fused_and_select
+  %get-tuple-element.20 = s32[100000,10000]{1,0} get-tuple-element(%loop_and_select_fusion), index=1
+  %get-tuple-element.19 = pred[100000,10000]{1,0} get-tuple-element(%loop_and_select_fusion), index=0
+  %input_reduce_fusion = (f32[100000]{0}, f32[100000]{0}, f32[100000]{0}, f32[100000]{0}, f32[100000]{0}) fusion(%get-tuple-element.19, %x.1, %get-tuple-element.20, %y.1), kind=kInput, calls=%fused_reduce
+  %get-tuple-element.18 = f32[100000]{0} get-tuple-element(%input_reduce_fusion), index=4
+  %get-tuple-element.17 = f32[100000]{0} get-tuple-element(%input_reduce_fusion), index=3
+  %get-tuple-element.16 = f32[100000]{0} get-tuple-element(%input_reduce_fusion), index=2
+  %get-tuple-element.15 = f32[100000]{0} get-tuple-element(%input_reduce_fusion), index=1
+  %get-tuple-element.14 = f32[100000]{0} get-tuple-element(%input_reduce_fusion), index=0
+  ROOT %loop_multiply_fusion = f32[100000]{0} fusion(%get-tuple-element.17, %get-tuple-element.14, %get-tuple-element.18, %get-tuple-element.15, %get-tuple-element.16), kind=kLoop, calls=%fused_multiply
+}

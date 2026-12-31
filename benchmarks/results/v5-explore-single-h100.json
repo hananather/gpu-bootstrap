@@ -1,0 +1,50 @@
+{
+  "n": 10000,
+  "B": 100000,
+  "exactness": {
+    "max_relative_error": 3.0092145503513093e-05,
+    "weights_mean": 0.9991093277931213,
+    "weights_var": 1.000592589378357,
+    "one_word_mean_weight": 1.0000195503234863
+  },
+  "standard_errors": {
+    "poisson_generated": 0.006604739023281244,
+    "multinomial_fused": 0.006568588516231503,
+    "monte_carlo_se": 1.4687883878121112e-05
+  },
+  "device_s": {
+    "generated, one Philox call per weight": 0.005754432201385498,
+    "generated, one Philox call per 4 weights": 0.003538016080856323,
+    "materialized W, cuBLAS float32": 0.008985312461853027,
+    "v4 fused multinomial, plain": 0.002484992027282715,
+    "v4 fused multinomial, unrolled": 0.001532960057258606,
+    "v4 fused Poisson": 0.002083775997161865
+  },
+  "features": {
+    "16": {
+      "device_s": 0.0036741759777069094,
+      "weights_per_s": 272169870487.28955,
+      "tensor_tflops": 17.418871711186533
+    },
+    "64": {
+      "device_s": 0.0035509440898895263,
+      "weights_per_s": 281615247856.83435,
+      "tensor_tflops": 72.09350345134959
+    },
+    "128": {
+      "device_s": 0.004679711818695068,
+      "weights_per_s": 213688372007.24228,
+      "tensor_tflops": 109.40844646770805
+    },
+    "256": {
+      "device_s": 0.00951968002319336,
+      "weights_per_s": 105045547493.5755,
+      "tensor_tflops": 107.56664063342131
+    }
+  },
+  "machine": {
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "torch": "2.14.1+cu130",
+    "triton": "3.8.0"
+  }
+}

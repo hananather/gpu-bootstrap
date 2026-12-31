@@ -1,0 +1,44 @@
+{
+  "date": "2026-10-20T04:07:41",
+  "device": "cuda",
+  "chip": "unknown",
+  "cpu_cores": "32",
+  "os": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+  "cpu_affinity": 32,
+  "cpu_quota": "32000000",
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "multiProcessorCount": 132,
+  "clockRate": 1980000,
+  "memoryClockRate": 2619000,
+  "memoryBusWidth": 5120,
+  "l2CacheSize": 52428800,
+  "sharedMemPerBlockOptin": 232448,
+  "totalGlobalMem": 85009367040,
+  "nvidia_smi": "name, driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]\nNVIDIA H100 80GB HBM3, 610.57.04, 1980 MHz, 2619 MHz, 700.00 W\n",
+  "cupy": "14.2.0",
+  "torch_cuda": "13.0",
+  "c_kernel": {
+    "flags": "cc -O3 -march=native -fopenmp -shared -fPIC",
+    "openmp": true,
+    "threads": 16,
+    "march_native": "icelake-client",
+    "simd_bits": 512,
+    "vectorized": {
+      "scalar": [
+        "line 12: optimized: basic block part vectorized using 64 byte vectors"
+      ],
+      "simd": []
+    }
+  },
+  "python": "3.13.3",
+  "numpy": "2.5.3",
+  "torch": "2.14.1+cu130",
+  "blas": "scipy-openblas 0.3.34.106.0",
+  "threads": 16,
+  "budget_s": 240.0,
+  "smoke": false,
+  "device_time": "CUDA events around the work alone. Before each call, 256 MB of writes evict the L2 cache and a 1 ms spin keeps the GPU busy, so the events exclude the host's launch latency.",
+  "clocks_idle": "345 MHz, 2619 MHz, 35, 76.39 W",
+  "clocks_before": "1980 MHz, 2619 MHz, 47, 449.10 W",
+  "clocks_after": "1980 MHz, 2619 MHz, 38, 136.72 W"
+}

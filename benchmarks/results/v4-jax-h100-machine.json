@@ -1,0 +1,30 @@
+{
+  "date": "2026-10-20T23:10:55",
+  "cpu": "not shown in the container",
+  "logical_cpus": 24,
+  "threads": 16,
+  "predictions_sha256": "e35844c6cae55dd41368298dfb11a169d51dfef69e9635b6a9dfe7e2c8c3cfe1",
+  "os": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+  "python": "3.13.3",
+  "cpuinfo": {
+    "vendor_id": "GenuineIntel",
+    "cpu family": "6",
+    "model": "143",
+    "avx512f": true
+  },
+  "cpu_affinity": 24,
+  "cpu_quota": "",
+  "versions": {
+    "numpy": "2.5.3",
+    "scipy": "1.18.1",
+    "jax": "0.11.2",
+    "jaxlib": "0.11.2",
+    "jax-cuda13-plugin": "0.11.2",
+    "pandas": "3.0.5"
+  },
+  "nvidia_smi": "name, driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]\nNVIDIA H100 80GB HBM3, 610.57.04, 1980 MHz, 2619 MHz, 700.00 W\n",
+  "jax_devices": [
+    "cuda:0"
+  ],
+  "scipy_array_api": ""
+}
