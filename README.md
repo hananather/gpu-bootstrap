@@ -21,7 +21,7 @@
 3. [Implicit GEMM: Making $W$ on Chip with Philox and Tensor Cores](#3-implicit-gemm-making-w-on-chip-with-philox-and-tensor-cores)
 4. [Scope and Roadmap: From Weighted Sums to Fused Batched IRLS](#4-scope-and-roadmap-from-weighted-sums-to-fused-batched-irls)
 5. [Audited Benchmarks (Where the GPU Wins and Where It Loses)](#5-audited-benchmarks-where-the-gpu-wins-and-where-it-loses)
-6. [Numerical and Systems Pitfalls Fixed in `src/gpu_bootstrap/`](#6-numerical-and-systems-pitfalls-fixed-in-srcgpu_bootstrap)
+6. [Numerical and Systems Pitfalls Fixed in the Implementation](#6-numerical-and-systems-pitfalls-fixed-in-the-implementation)
 7. [Quickstart and API](#7-quickstart-and-api)
 8. [Repository Layout and Further Reading](#8-repository-layout-and-further-reading)
 
@@ -88,7 +88,7 @@ Classical PRNGs (such as Mersenne Twister or PCG) advance a mutable internal sta
 
 Porting Step 3 straight to a GPU (assigning one 32-thread warp per replicate to stream through $n$ in registers, which we also implement in CUDA) removes the $B \times n$ HBM traffic and beats eager PyTorch and CuPy by 15 to 24×. Even so, it leaves two things on the table: it runs on scalar CUDA cores instead of **Tensor Cores**, and every new statistic requires a separate hand-written CUDA kernel.
 
-Our **implicit GEMM** kernel ([generated.py](src/gpu_bootstrap/generated.py)) reorganizes Step 3 into small tiles (`BB × BN`, such as `64 × 64`) that fit in on-chip registers and SRAM (detailed in [Section 3](#3-implicit-gemm-making-w-on-chip-with-philox-and-tensor-cores)):
+Our **implicit GEMM** kernel ([triton_gemm.py](python/gpu_bootstrap/triton_gemm.py) and its native C11/OpenMP twin [implicit_gemm.c](src/cpu/implicit_gemm.c)) reorganizes Step 3 into small tiles (`BB × BN`, such as `64 × 64`) that fit in on-chip registers and SRAM (detailed in [Section 3](#3-implicit-gemm-making-w-on-chip-with-philox-and-tensor-cores)):
 
 1. Generate one `(BB, BN)` tile of resampling weights $W_{\text{tile}}$ directly in registers using counter-based Philox, so $W$ never touches HBM.
 2. Load the matching `(BN, K)` tile of the fixed sample features $\Phi_{\text{tile}}$ once and reuse it across all `BB` replicates in the tile.
@@ -100,7 +100,7 @@ Our **implicit GEMM** kernel ([generated.py](src/gpu_bootstrap/generated.py)) re
 
 - **Resampling and variance estimation:** `scheme="poisson"`, `scheme="rademacher"`, and Rao–Wu stratified survey weights are implemented today; Bayesian ($\mathrm{Exponential}(1)$) and clustered/block weights fit the same interface.
 - **One-step (score / multiplier) bootstrap:** Given per-unit score or influence vectors $\psi_i(\hat{\theta}) \in \mathbb{R}^p$ for a fitted nonlinear model, setting $\Phi_{i\cdot} = \psi_i(\hat{\theta})$ computes $B$ asymptotic bootstrap replicates in one $W\Phi$ pass without refitting ([Kline & Santos](https://doi.org/10.1515/2156-6674.1006); [Chernozhukov, Chetverikov & Kato](https://doi.org/10.1214/13-AOS1161)).
-- **Exact one-pass linear refits:** Batched weighted least squares (WLS), ridge, and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ solves ([survey.py](src/gpu_bootstrap/survey.py)).
+- **Exact one-pass linear refits:** Batched weighted least squares (WLS), ridge, and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ solves ([survey.py](python/gpu_bootstrap/survey.py)).
 - **Non-bootstrap linear projections:** Permutation and sign-flip tests (Rademacher $W$) and randomized sketching ($SA$ with $S$ generated on chip) reduce to the same product.
 
 <details>
@@ -146,7 +146,7 @@ Mapping the fused kernel's SM90 SASS instructions ([sass-block-sm90.txt](benchma
 
 In numerical linear algebra, applying an operator $W$ without explicitly forming it in memory is called **matrix-free**; in GPU kernel design, generating one operand's tiles on the fly inside a Tensor Core multiply is called an **implicit GEMM** (the pattern used for convolutions in [NVIDIA CUTLASS](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/implicit_gemm_convolution.md) and extended to multi-stage attention in [FlashAttention](https://arxiv.org/abs/2205.14135)).
 
-[generated.py](src/gpu_bootstrap/generated.py) applies this pattern to $T = W\Phi$: each Triton program generates a `(BB, BN)` tile of $W$ directly in registers/SRAM from counter-based [Philox4x32](https://doi.org/10.1145/2063384.2063405), multiplies it against a tile of $\Phi$ on Tensor Cores, and discards $W$:
+[triton_gemm.py](python/gpu_bootstrap/triton_gemm.py) applies this pattern to $T = W\Phi$: each Triton program generates a `(BB, BN)` tile of $W$ directly in registers/SRAM from counter-based [Philox4x32](https://doi.org/10.1145/2063384.2063405), multiplies it against a tile of $\Phi$ on Tensor Cores, and discards $W$:
 
 ![Tiled on-chip weight generation and Tensor Core product](docs/figures/gpu-generated-product.png)
 
@@ -204,12 +204,12 @@ All numbers below come from measured runs of the **matrix-free weighted sums** a
 
 ---
 
-## 6. Numerical and Systems Pitfalls Fixed in `src/gpu_bootstrap/`
+## 6. Numerical and Systems Pitfalls Fixed in the Implementation
 
-An adversarial code and numerical audit of the initial prototype identified three concrete failure modes plus a natural next architectural optimization. All four are now implemented and unit-tested in [generated.py](src/gpu_bootstrap/generated.py) and [test_generated.py](tests/test_generated.py):
+An adversarial code and numerical audit of the initial prototype identified three concrete failure modes plus a natural next architectural optimization. All four are implemented and unit-tested in [implicit_gemm.c](src/cpu/implicit_gemm.c), [triton_gemm.py](python/gpu_bootstrap/triton_gemm.py), and [test_core.c](tests/test_core.c):
 
 1. **Per-column dynamic scaling before `float16` `hi`/`lo` split:** Eliminates `float16` overflow ($|\Phi_{ij}| > 65{,}504$) and subnormal underflow ($|\Phi_{ij}| < 6 \times 10^{-5}$), preserving ~22 mantissa bits across column scales (tested from $10^{-12}$ to $10^{12}$).
-2. **2D `uint32` Philox counter `(c0 = q, c1 = b, c2 = 0, c3 = 0)`:** Eliminates 32-bit linear-counter wrap-around when $B \lceil n/8 \rceil > 2^{32}$, supports chunked `row0` execution, and provides a **bit-identical NumPy CPU twin** (`weights_cpu` / `bootstrap_sums_cpu`).
+2. **2D `uint32` Philox counter `(c0 = q, c1 = b, c2 = 0, c3 = 0)`:** Eliminates 32-bit linear-counter wrap-around when $B \lceil n/8 \rceil > 2^{32}$, supports chunked `row0` execution, and provides a **bit-identical C11/OpenMP CPU twin** (`gb_weights_cpu` / `gb_implicit_gemm_cpu`).
 3. **[Neumaier-compensated](https://doi.org/10.1002/zamm.19740540106) `float32` & exact `float64` accumulation:** Defaults to `accumulate="compensated"` across tile steps (added in `float64` at store time so recovered low bits are never truncated) and provides `accumulate="fp64"` for full IEEE-754 double precision.
 4. **1-bit Rademacher ([wild bootstrap](https://doi.org/10.1016/j.jeconom.2008.08.003)) weights (`scheme="rademacher"`):** Packs **128 $\pm 1$ weights per Philox4x32 call** (16× fewer PRNG calls than 16-bit Poisson), directly targeting the Philox instruction-issue ceiling identified in the H100/H200 ablation. *(Note: the new `rademacher`, scaling, 2D-counter, and compensated-accumulation paths are unit-tested on CPU and await an H100 benchmark run.)*
 
@@ -217,46 +217,62 @@ An adversarial code and numerical audit of the initial prototype identified thre
 
 ## 7. Quickstart and API
 
-Works out of the box on CPU (macOS/Linux, NumPy/SciPy only) and dispatches automatically to Triton when given a CUDA `torch.Tensor`.
+### Native C / Metal / CUDA (zero Python required)
 
 ```bash
-pip install -e ".[dev]"        # CPU reference, intervals, C/OpenMP kernels, tests
-pip install -e ".[cuda]"       # + PyTorch, Triton, CuPy on NVIDIA GPUs
+make test                 # Build libgpubootstrap and run native C11 (+ Apple Metal on macOS) tests
+make bench                # Run native CPU / Metal benchmark CLI
+make test USE_CUDA=1      # Compile CUDA kernels with nvcc and run native CUDA + CUDA Graph tests
+make bench USE_CUDA=1     # Run native CUDA benchmark CLI
+```
+
+All core kernels expose a single C11 header ([include/gpu_bootstrap.h](include/gpu_bootstrap.h)):
+
+```c
+#include "gpu_bootstrap.h"
+
+/* Matrix-free T = W Phi in C11/OpenMP (never allocates the B x n weight matrix W). */
+gb_implicit_gemm_cpu(phi, n, k, B, /*seed=*/42,
+                     GB_WEIGHT_POISSON, /*bits=*/16, /*rounds=*/10,
+                     /*row0=*/0, GB_ACCUM_COMPENSATED, /*block_n=*/64,
+                     /*simulate_fp16_split=*/0, /*threads=*/0, out);
+
+/* Stratified Rao-Wu bootstrap on Apple Metal or NVIDIA CUDA (same Philox draws). */
+gb_metal_rao_wu(y32, offset32, scale32, H, B, 0, k0, k1, 0, 128, out32, NULL, &gpu_ms);
+gb_cuda_rao_wu(y32, offset32, scale32, H, B, 0, k0, k1, 0, GB_CUDA_RAO_WU_WARP_SHARED,
+               256, out32, NULL, &gpu_ms);
+```
+
+### Thin Python Bindings
+
+```bash
+pip install -e ".[dev]"   # Builds native extension and installs thin Python wrapper
+pip install -e ".[cuda]"  # + PyTorch and Triton for the Tensor Core implicit GEMM kernel
 pytest
 ```
 
-### Matrix-free weighted sums ($T = W\Phi$)
-
 ```python
 import numpy as np
-from gpu_bootstrap import bootstrap_sums, iid
+import gpu_bootstrap as gb
 
-pairs = iid.centre(iid.kidney())
+# Matrix-free weighted sums T = W Phi: C11/OpenMP on CPU, fused Triton kernel on CUDA torch.Tensor
+kidney = np.loadtxt("benchmarks/data/kidney.txt", skiprows=1)
+pairs = kidney - kidney.mean(axis=0)
 x, y = pairs[:, 0], pairs[:, 1]
 Phi = np.column_stack([np.ones_like(x), x, y, x * x, y * y, x * y])
 
-# On CPU: exact bit-identical NumPy twin; pass a CUDA torch.Tensor to run the fused Triton kernel
-T = bootstrap_sums(Phi, B=10_000, seed=42, scheme="poisson", accumulate="compensated")
+T = gb.bootstrap_sums(Phi, B=10_000, seed=42, scheme="poisson", accumulate="compensated")
 m, sx, sy, sxx, syy, sxy = T.T
 r_star = (sxy - sx * sy / m) / np.sqrt((sxx - sx**2 / m) * (syy - sy**2 / m))
 print(f"Bootstrap SE: {r_star.std(ddof=1):.4f}")
 
-# Wild bootstrap (+/-1 weights, 1 random bit per weight)
-T_wild = bootstrap_sums(Phi, B=10_000, seed=42, scheme="rademacher")
-```
-
-### Design-based stratified Rao–Wu survey bootstrap & batched WLS refit
-
-```python
-import numpy as np
-from gpu_bootstrap import StratifiedSample, deviations_reference, stream_key
-
-sample = StratifiedSample.from_strata(
+# Stratified Rao-Wu bootstrap (dispatches to native C/OpenMP, Apple Metal, or CUDA)
+sample = gb.StratifiedSample.from_strata(
     y=np.array([10.0, 14.0, 12.0, 50.0, 62.0, 55.0]),
     strata=np.array([0, 0, 0, 1, 1, 1]),
     stratum_sizes=np.array([100, 200]),
 )
-devs = deviations_reference(sample, B=20_000, key=stream_key(0))
+devs, _ = gb.rao_wu(sample, B=20_000, key=gb.seed_to_key(42), backend="cpu-simd")
 print(f"Exact HT var: {sample.exact_variance:.2f} | Bootstrap var: {devs.var(ddof=1):.2f}")
 ```
 
@@ -264,22 +280,15 @@ print(f"Exact HT var: {sample.exact_variance:.2f} | Bootstrap var: {devs.var(ddo
 
 ## 8. Repository Layout and Further Reading
 
-- **[csrc/](csrc)**: Native kernel sources compiled via [setup.py](setup.py) (CPU extension) and loaded cleanly via [_native.py](src/gpu_bootstrap/_native.py) (CUDA/Metal).
-  - [csrc/include/](csrc/include): Shared headers [philox_cpu.h](csrc/include/philox_cpu.h) (Philox4x32-10, AVX-512 16-wide SIMD blocks, Lemire rejection) and [philox_cuda.cuh](csrc/include/philox_cuda.cuh) (device Philox4x32-10 and warp shuffle reduction).
-  - [csrc/cpu/](csrc/cpu): OpenMP + AVX-512 C kernels ([rao_wu.c](csrc/cpu/rao_wu.c), [iid.c](csrc/cpu/iid.c), [module.c](csrc/cpu/module.c)).
-  - [csrc/cuda/](csrc/cuda): CUDA kernels ([rao_wu.cu](csrc/cuda/rao_wu.cu), [iid.cu](csrc/cuda/iid.cu)).
-  - [csrc/metal/](csrc/metal): Apple Silicon Metal compute shader ([rao_wu.metal](csrc/metal/rao_wu.metal)).
-- **[src/gpu_bootstrap/](src/gpu_bootstrap)**
-  - [generated.py](src/gpu_bootstrap/generated.py): Implicit GEMM Triton kernel for matrix-free weighted sums ($T = W\Phi$) + bit-identical NumPy CPU twin (`poisson` & `rademacher`, scaled fp16 split, 2D Philox counters, Neumaier/`fp64` accumulation).
-  - [_native.py](src/gpu_bootstrap/_native.py): Native extension loader and shader reader for `csrc/`.
-  - [kernels.py](src/gpu_bootstrap/kernels.py): Thin Python wrappers for the Rao–Wu C/Metal/CUDA kernels and CUDA Graph `ResidentLaunch`.
-  - [philox.py](src/gpu_bootstrap/philox.py) & [seeds.py](src/gpu_bootstrap/seeds.py): Verified Philox4x32-r (Random123 known-answer vectors), Lemire rejection, and deterministic PCG64 streams.
-  - [survey.py](src/gpu_bootstrap/survey.py): Stratified Rao–Wu bootstrap and one-product batched WLS refits.
-  - [iid.py](src/gpu_bootstrap/iid.py): I.I.D. correlation/mean bootstrap, jackknife, standard/percentile/BCa intervals, and coverage pipelines.
-  - [ports.py](src/gpu_bootstrap/ports.py): Fair comparison ports across NumPy, PyTorch eager, `torch.compile`, CuPy, JAX, and SciPy.
-- **[docs/roofline-guide.md](docs/roofline-guide.md)**: *Which algorithms gain on a GPU, and how to tell*, a primary-source-cited, 9-question quantitative checklist (Little's law, Brent's bound, roofline ridge points, Tensor Core formats, warp divergence, memory coalescing, PCIe/launch costs, Amdahl's law, instruction issue) applied step-by-step to the bootstrap.
-- **[benchmarks/results/](benchmarks/results)**: Full raw H100, H200, and Apple M4 Pro CSV/JSON runs, SM90 SASS dumps, Inductor/XLA outputs, and Modal run logs.
-- **[tests/](tests)**: Bit-exactness, Random123 vectors, Lemire uniformity, strict `-Wall -Wextra -Werror` C build checks, scaling/counter/Neumaier regression tests, SciPy BCa agreement, and optional MPS/CUDA/Triton device tests.
+- **[include/](include)**: Public C11 API ([gpu_bootstrap.h](include/gpu_bootstrap.h)) and shared Philox4x32 headers ([philox_cpu.h](include/philox_cpu.h) with 16-lane AVX-512 SIMD + Lemire rejection; [philox_cuda.cuh](include/philox_cuda.cuh) with warp shuffle reduction).
+- **[src/](src)**: Native C11, CUDA, and Apple Metal implementations built via [Makefile](Makefile) or [CMakeLists.txt](CMakeLists.txt).
+  - [src/cpu/](src/cpu): OpenMP + AVX-512 kernels ([rao_wu.c](src/cpu/rao_wu.c), [iid.c](src/cpu/iid.c)), matrix-free C11/OpenMP implicit GEMM ([implicit_gemm.c](src/cpu/implicit_gemm.c)), exact jackknife and BCa/percentile/standard intervals ([stats.c](src/cpu/stats.c)), and runtime introspection ([runtime.c](src/cpu/runtime.c)).
+  - [src/cuda/](src/cuda): CUDA device kernels and native `nvcc` host launchers + CUDA Graph handles ([rao_wu.cu](src/cuda/rao_wu.cu), [iid.cu](src/cuda/iid.cu)).
+  - [src/metal/](src/metal): Apple Silicon Metal compute shader ([rao_wu.metal](src/metal/rao_wu.metal)) and native Objective-C Metal runtime host ([metal_host.m](src/metal/metal_host.m), zero PyTorch required).
+- **[tests/](tests)** and **[bench/](bench)**: Zero-Python native test and benchmark suites ([test_core.c](tests/test_core.c), [test_cuda.cu](tests/test_cuda.cu), [bench_main.c](bench/bench_main.c), [bench_cuda.cu](bench/bench_cuda.cu)) plus thin binding + SciPy BCa verification ([test_python_bindings.py](tests/test_python_bindings.py)).
+- **[python/gpu_bootstrap/](python/gpu_bootstrap)**: Thin Python wrapper over `libgpubootstrap` ([_lib.py](python/gpu_bootstrap/_lib.py), [__init__.py](python/gpu_bootstrap/__init__.py), [survey.py](python/gpu_bootstrap/survey.py)) and the `@triton.jit` Tensor Core implicit GEMM kernel ([triton_gemm.py](python/gpu_bootstrap/triton_gemm.py)).
+- **[benchmarks/](benchmarks)**: Fair framework comparison ports ([python_ports.py](benchmarks/python_ports.py): NumPy, PyTorch, `torch.compile`, CuPy, JAX, SciPy), [CASI kidney data](benchmarks/data/kidney.txt), and raw audited H100, H200, and Apple M4 Pro CSV/JSON/SASS runs in [benchmarks/results/](benchmarks/results).
+- **[docs/roofline-guide.md](docs/roofline-guide.md)**: *Which algorithms gain on a GPU, and how to tell*, a primary-source-cited, 9-question quantitative checklist applied step-by-step to the bootstrap.
 
 ## License
 

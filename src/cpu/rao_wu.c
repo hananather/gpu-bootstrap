@@ -5,6 +5,7 @@
  * in float64 using bit-identical Philox4x32-10 + Lemire draws.
  */
 
+#include "gpu_bootstrap.h"
 #include "philox_cpu.h"
 
 #ifdef _OPENMP
@@ -12,10 +13,11 @@
 #endif
 
 /* Scalar variant: one Philox block at a time, OpenMP parallel over replicates. */
-void rao_wu_philox(const double* y, const int64_t* offset, const double* scale, int64_t H,
+void gb_rao_wu_cpu(const double* y, const int64_t* offset, const double* scale, int64_t H,
                    int64_t B, int64_t start, uint32_t k0, uint32_t k1, int64_t record,
                    int threads, double* out, uint32_t* index) {
   int64_t draws = offset[H] - H;
+  if (threads <= 0) threads = gb_threads_available();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads)
 #else
@@ -37,7 +39,7 @@ void rao_wu_philox(const double* y, const int64_t* offset, const double* scale, 
         for (uint32_t e = 0; e < 4 && 4 * q + e < m; ++e) {
           uint32_t i = lemire_draw(words[e], q, e, replicate, (uint32_t)h, n_h, threshold, k0, k1);
           part += y[first + i];
-          if (b < record) index[b * draws + first - h + 4 * q + e] = i;
+          if (b < record && index != NULL) index[b * draws + first - h + 4 * q + e] = i;
         }
       }
       acc += scale[h] * part;
@@ -72,10 +74,11 @@ static void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
 #endif
 
 /* SIMD variant: 16 Philox blocks (64 draws) per step with per-lane float64 sums. */
-void rao_wu_philox_simd(const double* y, const int64_t* offset, const double* scale, int64_t H,
+void gb_rao_wu_cpu_simd(const double* y, const int64_t* offset, const double* scale, int64_t H,
                         int64_t B, int64_t start, uint32_t k0, uint32_t k1, int64_t record,
                         int threads, double* out, uint32_t* index) {
   int64_t draws = offset[H] - H;
+  if (threads <= 0) threads = gb_threads_available();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads)
 #else
@@ -91,7 +94,7 @@ void rao_wu_philox_simd(const double* y, const int64_t* offset, const double* sc
       uint32_t m = n_h - 1;
       uint32_t threshold = (0u - n_h) % n_h;
       const double* y_h = y + first;
-      uint32_t* kept = b < record ? index + b * draws + first - h : 0;
+      uint32_t* kept = (b < record && index != NULL) ? index + b * draws + first - h : NULL;
       double lane[PHILOX_SIMD_LANES] = {0.0};
       uint32_t q = 0;
       for (; 4 * ((uint64_t)q + PHILOX_SIMD_LANES) <= m; q += PHILOX_SIMD_LANES) {

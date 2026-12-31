@@ -1,20 +1,21 @@
 /*
- * Shared CPU Philox4x32-10 PRNG and Lemire bounded-integer rejection.
+ * Shared CPU Philox4x32-r PRNG and Lemire bounded-integer rejection.
  *
  * References:
  *   Salmon et al. (2011), "Parallel Random Numbers: As Easy as 1, 2, 3", SC11.
  *   Lemire (2019), "Fast Random Integer Generation in an Interval", ACM TOMACS.
  */
 
-#pragma once
+#ifndef GPU_BOOTSTRAP_PHILOX_CPU_H
+#define GPU_BOOTSTRAP_PHILOX_CPU_H
 
 #include <stdint.h>
 
 #define PHILOX_SIMD_LANES 16
 
-/* Philox4x32-10 in place on 4x32-bit counter c with 2x32-bit key (k0, k1). */
-static inline void philox(uint32_t c[4], uint32_t k0, uint32_t k1) {
-  for (int round = 0; round < 10; ++round) {
+/* Philox4x32-r in place on 4x32-bit counter c with 2x32-bit key (k0, k1). */
+static inline void philox_rounds(uint32_t c[4], uint32_t k0, uint32_t k1, int rounds) {
+  for (int round = 0; round < rounds; ++round) {
     uint64_t p0 = (uint64_t)0xD2511F53u * c[0];
     uint64_t p1 = (uint64_t)0xCD9E8D57u * c[2];
     uint32_t c0 = (uint32_t)(p1 >> 32) ^ c[1] ^ k0;
@@ -26,6 +27,11 @@ static inline void philox(uint32_t c[4], uint32_t k0, uint32_t k1) {
     k0 += 0x9E3779B9u;
     k1 += 0xBB67AE85u;
   }
+}
+
+/* Standard 10-round Philox4x32-10. */
+static inline void philox(uint32_t c[4], uint32_t k0, uint32_t k1) {
+  philox_rounds(c, k0, k1, 10);
 }
 
 /* Map 32-bit word w at slot e of counter (q, replicate, group, 0) via Lemire's rule. */
@@ -137,3 +143,5 @@ static inline int philox_blocks_lemire(uint32_t q, uint32_t replicate, uint32_t 
 }
 
 #endif
+
+#endif /* GPU_BOOTSTRAP_PHILOX_CPU_H */

@@ -5,7 +5,8 @@
  *   Salmon et al. (2011), "Parallel Random Numbers: As Easy as 1, 2, 3", SC11.
  */
 
-#pragma once
+#ifndef GPU_BOOTSTRAP_PHILOX_CUDA_CUH
+#define GPU_BOOTSTRAP_PHILOX_CUDA_CUH
 
 __device__ inline uint4 philox(uint4 c, uint2 k) {
   for (int round = 0; round < 10; ++round) {
@@ -28,3 +29,5 @@ __device__ inline float warp_sum(float v) {
   }
   return v; /* Sum arrives in lane 0. */
 }
+
+#endif /* GPU_BOOTSTRAP_PHILOX_CUDA_CUH */

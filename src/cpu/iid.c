@@ -5,6 +5,7 @@
  * accumulating K = 1 or 5 float64 sums using bit-identical Philox4x32-10 + Lemire draws.
  */
 
+#include "gpu_bootstrap.h"
 #include "philox_cpu.h"
 
 #ifdef _OPENMP
@@ -38,11 +39,12 @@ static void scalar_from(uint32_t q, uint32_t n, uint32_t replicate, uint32_t r,
 }
 
 /* Scalar variant: OpenMP parallel over all R * B replicates. */
-void iid_moments(const float* F, int64_t R, int64_t n, int64_t C, int64_t B, int64_t start,
-                 uint32_t k0, uint32_t k1, int64_t record, int threads, double* out,
-                 uint32_t* index) {
+void gb_iid_moments_cpu(const float* F, int64_t R, int64_t n, int64_t C, int64_t B, int64_t start,
+                        uint32_t k0, uint32_t k1, int64_t record, int threads, double* out,
+                        uint32_t* index) {
   int64_t K = C == 2 ? 5 : 1;
   uint32_t threshold = (0u - (uint32_t)n) % (uint32_t)n;
+  if (threads <= 0) threads = gb_threads_available();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads)
 #else
@@ -52,7 +54,7 @@ void iid_moments(const float* F, int64_t R, int64_t n, int64_t C, int64_t B, int
     int64_t r = k / B;
     int64_t b = k % B;
     double s[5] = {0.0};
-    uint32_t* kept = b < record ? index + (r * record + b) * n : 0;
+    uint32_t* kept = (b < record && index != NULL) ? index + (r * record + b) * n : NULL;
     scalar_from(0, (uint32_t)n, (uint32_t)(start + b), (uint32_t)r, threshold, k0, k1,
                 F + r * n * C, C, s, kept);
     for (int64_t c = 0; c < K; ++c) out[k * K + c] = s[c];
@@ -116,12 +118,13 @@ static void gather_moments(double lane[5][PHILOX_SIMD_LANES], const float* f, in
 #endif
 
 /* SIMD variant: 16 Philox blocks (64 draws) per step with K float64 sums per lane. */
-void iid_moments_simd(const float* F, int64_t R, int64_t n, int64_t C, int64_t B,
-                      int64_t start, uint32_t k0, uint32_t k1, int64_t record, int threads,
-                      double* out, uint32_t* index) {
+void gb_iid_moments_cpu_simd(const float* F, int64_t R, int64_t n, int64_t C, int64_t B,
+                             int64_t start, uint32_t k0, uint32_t k1, int64_t record, int threads,
+                             double* out, uint32_t* index) {
   int64_t K = C == 2 ? 5 : 1;
   uint32_t m = (uint32_t)n;
   uint32_t threshold = (0u - m) % m;
+  if (threads <= 0) threads = gb_threads_available();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads)
 #else
@@ -132,7 +135,7 @@ void iid_moments_simd(const float* F, int64_t R, int64_t n, int64_t C, int64_t B
     int64_t b = k % B;
     uint32_t replicate = (uint32_t)(start + b);
     const float* f = F + r * n * C;
-    uint32_t* kept = b < record ? index + (r * record + b) * n : 0;
+    uint32_t* kept = (b < record && index != NULL) ? index + (r * record + b) * n : NULL;
     double lane[5][PHILOX_SIMD_LANES] = {{0.0}};
     double s[5] = {0.0};
     uint32_t q = 0;

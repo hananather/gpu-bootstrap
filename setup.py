@@ -1,8 +1,9 @@
-"""Build configuration for gpu-bootstrap's native C/OpenMP/AVX-512 CPU extension."""
+"""Build configuration for gpu-bootstrap's thin Python bindings over libgpubootstrap."""
 
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -15,7 +16,6 @@ ROOT = Path(__file__).resolve().parent
 
 
 def _supports_openmp(compiler: str) -> bool:
-    """Return True if the active C compiler accepts -fopenmp."""
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "omp_check.c"
         out = Path(tmp) / "omp_check.so"
@@ -27,44 +27,65 @@ def _supports_openmp(compiler: str) -> bool:
         return res.returncode == 0
 
 
-def _cpu_extension() -> Extension:
+def _native_extension() -> Extension:
     compiler = os.environ.get("CC", "cc")
+    is_macos = platform.system() == "Darwin"
+
+    sources = [
+        "src/cpu/rao_wu.c",
+        "src/cpu/iid.c",
+        "src/cpu/implicit_gemm.c",
+        "src/cpu/stats.c",
+        "src/cpu/runtime.c",
+    ]
+    macros = [("GPU_BOOTSTRAP_PYTHON_EXT", "1")]
     compile_args = ["-O3", "-fPIC"]
     link_args: list[str] = []
+
     if not os.environ.get("GPU_BOOTSTRAP_PORTABLE"):
         compile_args.append("-march=native")
     if _supports_openmp(compiler):
         compile_args.append("-fopenmp")
         link_args.append("-fopenmp")
+    if is_macos:
+        sources.append("src/metal/metal_host.m")
+        macros.append(("GPU_BOOTSTRAP_HAS_METAL", "1"))
+        macros.append(
+            ("GPU_BOOTSTRAP_METAL_SHADER_PATH", f'"{ROOT / "src" / "metal" / "rao_wu.metal"}"')
+        )
+        compile_args.append("-fobjc-arc")
+        link_args.extend(["-framework", "Metal", "-framework", "Foundation"])
+    else:
+        link_args.append("-lm")
+
     return Extension(
-        name="gpu_bootstrap._cpu_kernels",
-        sources=[
-            "csrc/cpu/rao_wu.c",
-            "csrc/cpu/iid.c",
-            "csrc/cpu/module.c",
-        ],
-        include_dirs=["csrc/include"],
-        define_macros=[("GPU_BOOTSTRAP_PYTHON_EXT", "1")],
+        name="gpu_bootstrap._native_lib",
+        sources=sources,
+        include_dirs=["include"],
+        define_macros=macros,
         extra_compile_args=compile_args,
         extra_link_args=link_args,
     )
 
 
 class build_py(_build_py):
-    """Bundle CUDA/Metal shader sources into wheels while keeping csrc/ single-sourced in git."""
+    """Bundle headers and CUDA/Metal shader sources into wheels."""
 
     def run(self) -> None:
         super().run()
-        dst_root = Path(self.build_lib) / "gpu_bootstrap" / "_csrc"
-        for sub in ("include", "cuda", "metal"):
-            src_dir = ROOT / "csrc" / sub
-            dst_dir = dst_root / sub
-            if dst_dir.exists():
-                shutil.rmtree(dst_dir)
-            shutil.copytree(src_dir, dst_dir)
+        dst = Path(self.build_lib) / "gpu_bootstrap" / "_native"
+        for src_rel, dst_rel in (
+            ("include", "include"),
+            ("src/cuda", "cuda"),
+            ("src/metal", "metal"),
+        ):
+            target = dst / dst_rel
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(ROOT / src_rel, target)
 
 
 setup(
-    ext_modules=[_cpu_extension()],
+    ext_modules=[_native_extension()],
     cmdclass={"build_py": build_py},
 )

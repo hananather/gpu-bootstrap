@@ -6,16 +6,35 @@ on:
   pull_request:
 
 jobs:
-  tests:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Build and test native C11/OpenMP library (zero Python)
+        run: |
+          make test
+          make build/bench_cpu
+          ./build/bench_cpu --quick
+      - name: Verify strict C11 build without OpenMP
+        run: |
+          cc -std=c11 -O3 -Wall -Wextra -Werror -fPIC -Iinclude -shared \
+            src/cpu/rao_wu.c src/cpu/iid.c src/cpu/implicit_gemm.c \
+            src/cpu/stats.c src/cpu/runtime.c -lm -o /tmp/libgb_no_omp.so
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install package and test dependencies
+      - name: Build and test thin Python bindings
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-      - name: Run unit tests (CPU reference + C/OpenMP kernels)
-        run: pytest -v tests/
+          pytest -v tests/test_python_bindings.py
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test native C11 + Objective-C Metal library
+        run: |
+          make test
+          make build/bench_cpu
+          ./build/bench_cpu --quick

@@ -1,1 +1,3 @@
-recursive-include csrc *.c *.h *.cu *.cuh *.metal
+include Makefile CMakeLists.txt LICENSE README.md
+recursive-include include *.h *.cuh
+recursive-include src *.c *.cu *.metal *.m
