@@ -1132,21 +1132,21 @@ T_total += (double)sum + (double)comp; <span class="c-cm">// fp64 shard merge</s
     </div>
 
     <div class="fig-grid">
-      <a class="fig-card" href="figures/blood-benchmarks.png" target="_blank" rel="noopener">
-        <img src="figures/blood-benchmarks.png" alt="Audited H100 SXM5 benchmarks including honest CPU counter-example" loading="lazy">
-        <div class="fig-cap"><span>FIG 1: REALLY FAST + CPU WINS</span><span>PNG &rarr;</span></div>
+      <a class="fig-card" href="figures/resampling-overview.png" target="_blank" rel="noopener">
+        <img src="figures/resampling-overview.png" alt="What resampling does: fixed observed sample to B synthetic replicates and uncertainty spread" loading="lazy">
+        <div class="fig-cap"><span>FIG 1: RESAMPLING OVERVIEW</span><span>PNG &rarr;</span></div>
       </a>
-      <a class="fig-card" href="figures/blood-memory-tape.png" target="_blank" rel="noopener">
-        <img src="figures/blood-memory-tape.png" alt="Memory tape comparing random index gather OOM vs sliding on-chip tiles" loading="lazy">
-        <div class="fig-cap"><span>FIG 2: MEMORY TAPE &amp; 8 TB OOM</span><span>PNG &rarr;</span></div>
+      <a class="fig-card" href="figures/indices-vs-weights.png" target="_blank" rel="noopener">
+        <img src="figures/indices-vs-weights.png" alt="Random index gathers versus sequential resampling weights on the same sample" loading="lazy">
+        <div class="fig-cap"><span>FIG 2: INDICES VS. WEIGHTS</span><span>PNG &rarr;</span></div>
       </a>
-      <a class="fig-card" href="figures/blood-bottleneck-regimes.png" target="_blank" rel="noopener">
-        <img src="figures/blood-bottleneck-regimes.png" alt="Five-regime hardware bottleneck map from n=10^2 to n=10^9" loading="lazy">
-        <div class="fig-cap"><span>FIG 3: 5-REGIME BOTTLENECK MAP</span><span>PNG &rarr;</span></div>
+      <a class="fig-card" href="figures/gpu-memory-hierarchy.png" target="_blank" rel="noopener">
+        <img src="figures/gpu-memory-hierarchy.png" alt="H100 memory hierarchy and measured bootstrap timings" loading="lazy">
+        <div class="fig-cap"><span>FIG 3: H100 MEMORY HIERARCHY</span><span>PNG &rarr;</span></div>
       </a>
-      <a class="fig-card" href="figures/blood-fp32-collapse.png" target="_blank" rel="noopener">
-        <img src="figures/blood-fp32-collapse.png" alt="BUG vs FIXED comparison showing IEEE-754 float32 freeze at 2^24" loading="lazy">
-        <div class="fig-cap"><span>FIG 4: BUG | FIXED FLOAT32 COLLAPSE</span><span>PNG &rarr;</span></div>
+      <a class="fig-card" href="figures/gpu-generated-product.png" target="_blank" rel="noopener">
+        <img src="figures/gpu-generated-product.png" alt="Tiled on-chip weight generation and Tensor Core product T = W Phi" loading="lazy">
+        <div class="fig-cap"><span>FIG 4: ON-CHIP IMPLICIT GEMM</span><span>PNG &rarr;</span></div>
       </a>
     </div>
   </section>

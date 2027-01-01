@@ -81,7 +81,7 @@ Our primary kernel ([triton_gemm.py](python/gpu_bootstrap/triton_gemm.py), porta
 2. Stream the matching `(BN, KB)` tile of $\Phi_{\text{tile}}$ via coalesced 128-byte reads and reuse it across all `BB` replicates (and reuse $W_{\text{tile}}$ across multiple `K` strips when $K > K_B$).
 3. Multiply $W_{\text{tile}}\Phi_{\text{tile}}$ on Tensor Cores (`fp16` dynamically scaled `hi`/`lo` split) or Apple `simdgroup_float8x8` units, accumulate with Neumaier compensation or `float64`, and discard $W_{\text{tile}}$.
 
-![Classical Python scattered gather and 8 TB OOM wall versus gpu-bootstrap on-chip memory tape](docs/figures/blood-memory-tape.png)
+![Step 4 animation: implicit GEMM generates weight tiles on chip for Tensor Cores without writing W to HBM](docs/figures/implicit-gemm-animation.gif)
 
 Arithmetic intensity jumps from **32 FLOP/byte** (materialized $W$) to **~9,100 FLOP/byte** because only $\Phi$ and the small output $T$ ever cross HBM. **One kernel serves every weighted-sum estimator**; changing the statistical problem changes only $\Phi$ and $g$:
 
@@ -89,14 +89,16 @@ Arithmetic intensity jumps from **32 FLOP/byte** (materialized $W$) to **~9,100 
 - **One-step (score / multiplier) bootstrap:** Setting $\Phi_{i\cdot} = \psi_i(\hat{\theta}) \in \mathbb{R}^p$ computes $B$ asymptotic replicates for nonlinear models in one $W\Phi$ pass without iterative refitting ([Kline & Santos, 2012](https://doi.org/10.1515/2156-6674.1006); [Chernozhukov, Chetverikov & Kato, 2013](https://doi.org/10.1214/13-AOS1161)).
 - **Exact one-pass linear refits:** Batched weighted least squares (WLS), ridge regression, and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ Cholesky solves ([survey.py](python/gpu_bootstrap/survey.py)).
 
-<details>
-<summary><strong>Watch the animated tile flow and see how counter-based Philox4x32 keeps every backend bit-identical</strong></summary>
+![Tiled on-chip weight generation and Tensor Core product](docs/figures/gpu-generated-product.png)
 
-![Step 4 animation: implicit GEMM generates weight tiles on chip for Tensor Cores without writing W to HBM](docs/figures/implicit-gemm-animation.gif)
+<details>
+<summary><strong>Why counter-based Philox4x32 keeps every backend bit-identical (and how the warp-level index baseline works)</strong></summary>
 
 Unlike mutable-state PRNGs (Mersenne Twister, PCG), counter-based [Philox4x32](https://doi.org/10.1145/2063384.2063405) hashes `(tile_q, replicate_b, 0, 0)` directly into four independent `uint32` words. Any CPU thread, SIMD lane, Metal threadgroup, CUDA warp, or billion-row shard schedule evaluates `(q, b)` independently and obtains **bit-identical weights** (verified in Gate 2 of [benchmarks/verify_suite.py](benchmarks/verify_suite.py) and 144/144 CPU/CUDA checks in [v4-check-h100.json](benchmarks/results/v4-check-h100.json)).
 
-![Tiled on-chip weight generation and Tensor Core product](docs/figures/gpu-generated-product.png)
+For exact multinomial and stratified Rao-Wu draws, our fused CUDA baseline maps one warp of 32 lanes per replicate using [Lemire's exact bounded-integer rejection](https://doi.org/10.1145/3230636) and a 5-step warp shuffle reduction:
+
+![Two loops mapped onto CUDA blocks, warps, and 32 lanes](docs/figures/gpu-two-loops.png)
 
 </details>
 
@@ -104,9 +106,9 @@ Unlike mutable-state PRNGs (Mersenne Twister, PCG), counter-based [Philox4x32](h
 
 ## 2. Five Hardware Bottleneck Regimes Across Scale
 
-A central thesis finding is that **"accelerating the bootstrap on a GPU" does not hit a single bottleneck.** As $(n, B, K)$ scale from $n = 157$ to $n = 10^9$, five distinct hardware limits take turns binding runtime (following the [Roofline model](https://doi.org/10.1145/1498765.1498785), [Volkov's latency-hiding model](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2016/EECS-2016-143.html), and the GPU chapter of [*How to Scale Your Model*](https://jax-ml.github.io/scaling-book/gpus/)):
+A central thesis finding is that **"accelerating the bootstrap on a GPU" does not hit a single bottleneck.** As $(n, B, K)$ scale from $n = 157$ to $n = 10^9$, five distinct hardware limits take turns binding runtime (following the [Roofline model](https://doi.org/10.1145/1498765.1498785), [Volkov's latency-hiding model](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2016/EECS-2016-143.html), and the GPU chapter of [*How to Scale Your Model*](https://jax-ml.github.io/scaling-book/gpus/)). See the interactive $(n, B, K, \text{GPU})$ explorer in [docs/index.html](docs/index.html#regimes) to sweep these boundaries live.
 
-![Five hardware bottleneck regimes on H100 SXM5 from n = 10^2 to n = 10^9](docs/figures/blood-bottleneck-regimes.png)
+![H100 memory hierarchy and measured bootstrap timings](docs/figures/gpu-memory-hierarchy.png)
 
 | Regime | Scale Example | Dominant Hardware Limit | Measured Evidence & Mitigation |
 | :--- | :--- | :--- | :--- |
@@ -117,12 +119,9 @@ A central thesis finding is that **"accelerating the bootstrap on a GPU" does no
 | **5. Out-of-core ($n = 10^9$, wide $\Phi > \text{HBM}$)** | $n = 10^9, K = 6\text{–}64$ ($\Phi$ = 24 to 256 GB) | **PCIe / Host-RAM streaming bandwidth** (55.5 GB/s pinned Gen5) | **Shard-outer double-buffered streaming:** $T = \sum_{s=1}^S W^{(s)}\Phi^{(s)}$. At $K = 6$ (24 GB `fp32`), 0.44 s PCIe transfer hides completely behind ~1.9 s GPU compute; at $K = 64$ (238 GB), PCIe streaming dominates (~4.7 s projected on H100). |
 
 <details>
-<summary><strong>Deep dive: H100 memory hierarchy, warp latency hiding, and SM90 SASS mapping</strong></summary>
+<summary><strong>Deep dive: PCIe cost, warp latency hiding, and SM90 SASS mapping</strong></summary>
 
 - **Never copy stored $W$ over PCIe:** At $B = n = 10^4$ in `float64` (800 MB), pinned H2D copy took **14.4 ms** (97.0 ms pageable), nearly 3× slower than computing the entire bootstrap on CPU (5.17 ms; [benchmark-h100.csv](benchmarks/results/benchmark-h100.csv)).
-
-![H100 memory hierarchy and measured bootstrap timings](docs/figures/gpu-memory-hierarchy.png)
-
 - **Why narrow-$K$ kernels hit instruction issue:** An H100 SM hides memory latency by zero-cycle switching across up to 64 resident warps across 4 schedulers, but integer `IMAD`/unpack instructions execute at half the fp32 issue rate ([sass-block-sm90.txt](benchmarks/results/sass-block-sm90.txt), [v4-sass-sm90.txt](benchmarks/results/v4-sass-sm90.txt)).
 
 ![Warp scheduler latency hiding vs CPU context switching](docs/figures/gpu-latency-hiding.png)
@@ -147,9 +146,7 @@ Every shard streams over PCIe **once**, computes all $B$ replicates' partial sum
 
 ### Why naive `float32` freezes at $2^{24}$ (1.7% of a billion rows)
 
-IEEE-754 `float32` has a 24-bit mantissa ($2^{24} = 16{,}777{,}216$). At that threshold, unit-in-the-last-place (`ULP`) jumps to `2.0`, so **`float32(16777216.0) + float32(1.0) == float32(16777216.0)`**. A naive `float32` accumulator silently drops the remaining **98.3%** of a billion-row dataset (and already failed by **9.26× tolerance** at $n = 10^7$ in our audited H100 run [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv)).
-
-![BUG vs FIXED: IEEE-754 float32 stalling at 2^24 versus sharded Neumaier and float64 reduction](docs/figures/blood-fp32-collapse.png)
+IEEE-754 `float32` has a 24-bit mantissa ($2^{24} = 16{,}777{,}216$). At that threshold, unit-in-the-last-place (`ULP`) jumps to `2.0`, so **`float32(16777216.0) + float32(1.0) == float32(16777216.0)`**. A naive `float32` accumulator silently drops the remaining **98.3%** of a billion-row dataset (and already failed by **9.26× tolerance** at $n = 10^7$ in our audited H100 run [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv)). You can scrub this freeze live in [docs/index.html](docs/index.html#fp32-bug).
 
 Our fix solves three numerical pitfalls simultaneously (unit-tested in [tests/test_core.c](tests/test_core.c) and Gate 1/4 of [benchmarks/verify_suite.py](benchmarks/verify_suite.py)):
 
@@ -189,9 +186,7 @@ A natural methodological question at $n = 10^9$ is: *why run a full-$n$ bootstra
 
 ## 5. Audited Silicon Benchmarks (H100, H200, and Apple M4 Pro)
 
-Every number below is **measured on real silicon** (zero synthetic extrapolations in tables, following [Lee et al.'s warning against untuned CPU comparisons](https://doi.org/10.1145/1815961.1816021)). Full CSVs, manifests, and SM90 SASS listings are cataloged in [benchmarks/results/README.md](benchmarks/results/README.md).
-
-![Audited H100 SXM5 benchmarks: Classical Python frameworks vs gpu-bootstrap and small-n CPU win](docs/figures/blood-benchmarks.png)
+Every number below is **measured on real silicon** (zero synthetic extrapolations in tables, following [Lee et al.'s warning against untuned CPU comparisons](https://doi.org/10.1145/1815961.1816021)). Full CSVs, manifests, and SM90 SASS listings are cataloged in [benchmarks/results/README.md](benchmarks/results/README.md), with interactive suite tabs in [docs/index.html](docs/index.html#benchmarks).
 
 ### A. NVIDIA H100 SXM5 & H200 SXM5 (Audited Runs)
 
