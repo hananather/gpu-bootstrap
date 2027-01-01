@@ -1,10 +1,15 @@
 /*
  * CUDA kernels and native C host API for the stratified Rao-Wu survey bootstrap.
  *
- * Kernels:
- *   - rao_wu_philox             ("block"):       one thread block per replicate
- *   - rao_wu_philox_warp        ("warp"):        one 32-lane warp per replicate
- *   - rao_wu_philox_warp_shared ("warp_shared"): stages ytilde in shared memory
+ * Kernels (each instantiated with RECORD=false for zero-overhead timing/production
+ * and RECORD=true for draw verification):
+ *   - rao_wu_philox[_record]             ("block"):       one thread block per replicate
+ *   - rao_wu_philox_warp[_record]        ("warp"):        one 32-lane warp per replicate
+ *   - rao_wu_philox_warp_shared[_record] ("warp_shared"): stages ytilde in shared memory
+ *
+ * The hot loop processes 4 draws straight-line per Philox4x32-10 call, merges all
+ * four Lemire rejection checks into one branch, and keeps retries out of line so
+ * SM90 SASS stays near ~22 instructions/draw with zero register spills.
  *
  * Host runtime wrappers (under #ifndef __CUDACC_RTC__) compile directly with nvcc
  * with zero Python dependency, including dynamic >48 KB shared memory opt-in and
@@ -24,80 +29,172 @@ enum {
   CFG_LEN = 7,
 };
 
+/* Exact Lemire bounded-integer draw for a single lane word. */
+__device__ __forceinline__ unsigned rao_wu_lemire_lane(unsigned w, unsigned q, unsigned e,
+                                                       unsigned replicate, unsigned h,
+                                                       unsigned n_h, unsigned threshold,
+                                                       uint2 key) {
+  unsigned long long product = (unsigned long long)w * n_h;
+  for (unsigned r = 1u; (unsigned)product < threshold; ++r) {
+    product =
+        (unsigned long long)philox_word(philox(make_uint4(q, replicate, h, r), key), e) * n_h;
+  }
+  return (unsigned)(product >> 32);
+}
+
+/*
+ * Out-of-line slow path for a 4-draw Philox block when any of the 4 words triggers
+ * Lemire rejection (probability <= 4 * n_h / 2^32). Returning uint4 by value keeps
+ * stack_bytes == 0 and avoids keeping hot-path products live across the branch.
+ */
+__device__ __noinline__ uint4 rao_wu_retry_block(unsigned q, unsigned replicate, unsigned h,
+                                                 unsigned n_h, unsigned threshold, uint2 key) {
+  uint4 words = philox(make_uint4(q, replicate, h, 0u), key);
+  return make_uint4(rao_wu_lemire_lane(words.x, q, 0u, replicate, h, n_h, threshold, key),
+                    rao_wu_lemire_lane(words.y, q, 1u, replicate, h, n_h, threshold, key),
+                    rao_wu_lemire_lane(words.z, q, 2u, replicate, h, n_h, threshold, key),
+                    rao_wu_lemire_lane(words.w, q, 3u, replicate, h, n_h, threshold, key));
+}
+
 /*
  * Thread t of the T threads collaborating on replicate b computes its partial
  * contribution to t*_b - t.
  */
+template <bool RECORD>
 __device__ __forceinline__ float thread_sum(const float* y, const unsigned* offset,
-                                            const float* scale, const unsigned* cfg,
-                                            unsigned b, unsigned t, unsigned T,
-                                            unsigned* index) {
-  unsigned H = cfg[CFG_H], replicate = cfg[CFG_START] + b, draws = cfg[CFG_DRAWS];
-  bool record = b < cfg[CFG_RECORD];
+                                            const float* scale, const unsigned* cfg, unsigned b,
+                                            unsigned t, unsigned T, unsigned* index) {
+  unsigned H = cfg[CFG_H];
+  unsigned replicate = cfg[CFG_START] + b;
+  unsigned draws = cfg[CFG_DRAWS];
+  bool kept = RECORD && (b < cfg[CFG_RECORD]);
+  if constexpr (!RECORD) {
+    (void)draws;
+    (void)index;
+  }
   uint2 key = make_uint2(cfg[CFG_K0], cfg[CFG_K1]);
   float acc = 0.0f;
-  for (unsigned h = 0; h < H; ++h) {
-    unsigned first = offset[h], n_h = offset[h + 1] - first;
-    if (n_h < 2) continue;
-    unsigned m = n_h - 1, threshold = (0u - n_h) % n_h; /* (2^32 - n_h) mod n_h */
+
+  for (unsigned h = 0u; h < H; ++h) {
+    unsigned first = offset[h];
+    unsigned n_h = offset[h + 1u] - first;
+    if (n_h < 2u) continue;
+    unsigned m = n_h - 1u;
+    unsigned threshold = (0u - n_h) % n_h; /* (2^32 - n_h) mod n_h */
+    unsigned nblocks = m / 4u;
+    const float* y_h = y + first;
+    unsigned* idx_h =
+        kept ? (index + (size_t)b * (size_t)draws + (size_t)(first - h)) : nullptr;
     float part = 0.0f;
-    for (unsigned q = t; 4ull * q < (unsigned long long)m; q += T) {
+
+    for (unsigned q = t; q < nblocks; q += T) {
       uint4 words = philox(make_uint4(q, replicate, h, 0u), key);
-      for (unsigned e = 0; e < 4 && 4ull * q + e < (unsigned long long)m; ++e) {
-        unsigned long long product = (unsigned long long)philox_word(words, e) * n_h;
-        for (unsigned r = 1; (unsigned)product < threshold; ++r) {
-          product =
-              (unsigned long long)philox_word(philox(make_uint4(q, replicate, h, r), key), e) * n_h;
-        }
-        unsigned i = (unsigned)(product >> 32);
-        part += y[first + i];
-        if (record) {
-          index[(size_t)b * (size_t)draws + (size_t)(first - h) + (size_t)4 * q + e] = i;
+      unsigned long long p[4] = {
+          (unsigned long long)words.x * n_h,
+          (unsigned long long)words.y * n_h,
+          (unsigned long long)words.z * n_h,
+          (unsigned long long)words.w * n_h,
+      };
+      unsigned idx[4];
+#pragma unroll
+      for (unsigned e = 0u; e < 4u; ++e) idx[e] = (unsigned)(p[e] >> 32);
+
+      bool any_rej = ((unsigned)p[0] < threshold) | ((unsigned)p[1] < threshold) |
+                     ((unsigned)p[2] < threshold) | ((unsigned)p[3] < threshold);
+      if (__builtin_expect(any_rej, 0)) {
+        uint4 fixed = rao_wu_retry_block(q, replicate, h, n_h, threshold, key);
+        idx[0] = fixed.x;
+        idx[1] = fixed.y;
+        idx[2] = fixed.z;
+        idx[3] = fixed.w;
+      }
+
+#pragma unroll
+      for (unsigned e = 0u; e < 4u; ++e) part += y_h[idx[e]];
+
+      if constexpr (RECORD) {
+        if (kept) {
+          size_t base = (size_t)4 * (size_t)q;
+#pragma unroll
+          for (unsigned e = 0u; e < 4u; ++e) idx_h[base + (size_t)e] = idx[e];
         }
       }
     }
+
+    if (t == (nblocks % T) && (m & 3u) != 0u) {
+      uint4 words = philox(make_uint4(nblocks, replicate, h, 0u), key);
+      unsigned rem = m & 3u;
+      for (unsigned e = 0u; e < rem; ++e) {
+        unsigned i =
+            rao_wu_lemire_lane(philox_word(words, e), nblocks, e, replicate, h, n_h, threshold, key);
+        part += y_h[i];
+        if constexpr (RECORD) {
+          if (kept) idx_h[(size_t)4 * (size_t)nblocks + (size_t)e] = i;
+        }
+      }
+    }
+
     acc += scale[h] * part;
   }
   return acc;
 }
 
-extern "C" __global__ void rao_wu_philox(const float* y, const unsigned* offset,
-                                         const float* scale, const unsigned* cfg,
-                                         float* out, unsigned* index) {
-  unsigned b = blockIdx.x, t = threadIdx.x, T = blockDim.x, lane = t % 32, group = t / 32;
-  float acc = warp_sum(thread_sum(y, offset, scale, cfg, b, t, T, index));
+template <bool RECORD>
+__device__ __forceinline__ void rao_wu_block_impl(const float* y, const unsigned* offset,
+                                                  const float* scale, const unsigned* cfg,
+                                                  float* out, unsigned* index) {
+  unsigned b = blockIdx.x, t = threadIdx.x, T = blockDim.x, lane = t % 32u, group = t / 32u;
+  float acc = warp_sum(thread_sum<RECORD>(y, offset, scale, cfg, b, t, T, index));
   __shared__ float partial[32];
-  if (lane == 0) partial[group] = acc;
+  if (lane == 0u) partial[group] = acc;
   __syncthreads();
-  if (group == 0) {
-    acc = warp_sum(lane < (T + 31) / 32 ? partial[lane] : 0.0f);
-    if (lane == 0) out[b] = acc;
+  if (group == 0u) {
+    acc = warp_sum(lane < (T + 31u) / 32u ? partial[lane] : 0.0f);
+    if (lane == 0u) out[b] = acc;
   }
 }
 
-extern "C" __global__ void rao_wu_philox_warp(const float* y, const unsigned* offset,
-                                              const float* scale, const unsigned* cfg,
-                                              float* out, unsigned* index) {
-  unsigned lane = threadIdx.x % 32;
-  unsigned b = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+template <bool RECORD>
+__device__ __forceinline__ void rao_wu_warp_impl(const float* y, const unsigned* offset,
+                                                 const float* scale, const unsigned* cfg,
+                                                 float* out, unsigned* index) {
+  unsigned lane = threadIdx.x % 32u;
+  unsigned b = blockIdx.x * (blockDim.x / 32u) + threadIdx.x / 32u;
   if (b >= cfg[CFG_B]) return;
-  float acc = warp_sum(thread_sum(y, offset, scale, cfg, b, lane, 32, index));
-  if (lane == 0) out[b] = acc;
+  float acc = warp_sum(thread_sum<RECORD>(y, offset, scale, cfg, b, lane, 32u, index));
+  if (lane == 0u) out[b] = acc;
 }
 
-extern "C" __global__ void rao_wu_philox_warp_shared(const float* y, const unsigned* offset,
-                                                     const float* scale, const unsigned* cfg,
-                                                     float* out, unsigned* index) {
+template <bool RECORD>
+__device__ __forceinline__ void rao_wu_warp_shared_impl(const float* y, const unsigned* offset,
+                                                        const float* scale, const unsigned* cfg,
+                                                        float* out, unsigned* index) {
   extern __shared__ float ys[];
   unsigned n = cfg[CFG_DRAWS] + cfg[CFG_H];
   for (unsigned i = threadIdx.x; i < n; i += blockDim.x) ys[i] = y[i];
   __syncthreads();
-  unsigned lane = threadIdx.x % 32;
-  unsigned b = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+  unsigned lane = threadIdx.x % 32u;
+  unsigned b = blockIdx.x * (blockDim.x / 32u) + threadIdx.x / 32u;
   if (b >= cfg[CFG_B]) return;
-  float acc = warp_sum(thread_sum(ys, offset, scale, cfg, b, lane, 32, index));
-  if (lane == 0) out[b] = acc;
+  float acc = warp_sum(thread_sum<RECORD>(ys, offset, scale, cfg, b, lane, 32u, index));
+  if (lane == 0u) out[b] = acc;
 }
+
+#define RAO_WU_ENTRY(NAME, IMPL, REC)                                                       \
+  extern "C" __global__ void NAME(const float* y, const unsigned* offset,                   \
+                                  const float* scale, const unsigned* cfg, float* out,      \
+                                  unsigned* index) {                                        \
+    IMPL<REC>(y, offset, scale, cfg, out, index);                                           \
+  }
+
+RAO_WU_ENTRY(rao_wu_philox, rao_wu_block_impl, false)
+RAO_WU_ENTRY(rao_wu_philox_record, rao_wu_block_impl, true)
+RAO_WU_ENTRY(rao_wu_philox_warp, rao_wu_warp_impl, false)
+RAO_WU_ENTRY(rao_wu_philox_warp_record, rao_wu_warp_impl, true)
+RAO_WU_ENTRY(rao_wu_philox_warp_shared, rao_wu_warp_shared_impl, false)
+RAO_WU_ENTRY(rao_wu_philox_warp_shared_record, rao_wu_warp_shared_impl, true)
+
+#undef RAO_WU_ENTRY
 
 #ifndef __CUDACC_RTC__
 
@@ -115,6 +212,18 @@ extern "C" __global__ void rao_wu_philox_warp_shared(const float* y, const unsig
       goto cleanup;                                                                        \
     }                                                                                      \
   } while (0)
+
+typedef void (*rao_wu_kernel_fn)(const float*, const unsigned*, const float*, const unsigned*,
+                                 float*, unsigned*);
+
+static rao_wu_kernel_fn select_rao_wu_kernel(gb_cuda_rao_wu_variant_t variant, bool rec) {
+  static const rao_wu_kernel_fn table[3][2] = {
+      {rao_wu_philox, rao_wu_philox_record},
+      {rao_wu_philox_warp, rao_wu_philox_warp_record},
+      {rao_wu_philox_warp_shared, rao_wu_philox_warp_shared_record},
+  };
+  return table[(int)variant][rec ? 1 : 0];
+}
 
 static gb_status_t configure_dynamic_smem(const void* fn, size_t smem) {
   if (smem == 0) return GB_OK;
@@ -146,37 +255,41 @@ static gb_status_t validate_rao_wu_cuda(const float* ytilde, const uint32_t* off
   if (variant < GB_CUDA_RAO_WU_BLOCK || variant > GB_CUDA_RAO_WU_WARP_SHARED) {
     return GB_ERR_INVALID_ARG;
   }
-  uint32_t bs = *block_size_io;
-  if (bs == 0) bs = (variant == GB_CUDA_RAO_WU_BLOCK) ? 128u : 256u;
-  if (bs % 32u != 0 || bs > 1024u) return GB_ERR_INVALID_ARG;
   if (variant == GB_CUDA_RAO_WU_BLOCK && B > 2147483647u) return GB_ERR_INVALID_ARG;
   if (offset[0] != 0) return GB_ERR_INVALID_ARG;
   for (uint32_t h = 0; h < H; ++h) {
     if (offset[h + 1] <= offset[h]) return GB_ERR_INVALID_ARG;
   }
+  uint32_t n = offset[H];
+  uint32_t bs = *block_size_io;
+  if (bs == 0) {
+    if (variant == GB_CUDA_RAO_WU_BLOCK) {
+      bs = 128u;
+    } else if (variant == GB_CUDA_RAO_WU_WARP_SHARED && (size_t)n * sizeof(float) > 49152u) {
+      bs = 512u;
+    } else {
+      bs = 256u;
+    }
+  }
+  if (bs % 32u != 0 || bs > 1024u) return GB_ERR_INVALID_ARG;
   *block_size_io = bs;
-  *n_out = offset[H];
+  *n_out = n;
   return GB_OK;
 }
 
-static cudaError_t launch_rao_wu_kernel(gb_cuda_rao_wu_variant_t variant, uint32_t B, uint32_t n,
-                                        uint32_t block_size, const float* d_y,
+static cudaError_t launch_rao_wu_kernel(gb_cuda_rao_wu_variant_t variant, bool rec, uint32_t B,
+                                        uint32_t n, uint32_t block_size, const float* d_y,
                                         const unsigned* d_offset, const float* d_scale,
                                         const unsigned* d_cfg, float* d_out, unsigned* d_index,
                                         cudaStream_t stream) {
+  rao_wu_kernel_fn fn = select_rao_wu_kernel(variant, rec);
   if (variant == GB_CUDA_RAO_WU_BLOCK) {
-    rao_wu_philox<<<B, block_size, 0, stream>>>(d_y, d_offset, d_scale, d_cfg, d_out, d_index);
+    fn<<<B, block_size, 0, stream>>>(d_y, d_offset, d_scale, d_cfg, d_out, d_index);
   } else {
     uint64_t warps = (uint64_t)(block_size / 32u);
     uint64_t grid = ((uint64_t)B + warps - 1u) / warps;
-    if (variant == GB_CUDA_RAO_WU_WARP) {
-      rao_wu_philox_warp<<<(unsigned)grid, block_size, 0, stream>>>(d_y, d_offset, d_scale, d_cfg,
-                                                                    d_out, d_index);
-    } else {
-      size_t smem = (size_t)n * sizeof(float);
-      rao_wu_philox_warp_shared<<<(unsigned)grid, block_size, smem, stream>>>(
-          d_y, d_offset, d_scale, d_cfg, d_out, d_index);
-    }
+    size_t smem = (variant == GB_CUDA_RAO_WU_WARP_SHARED) ? ((size_t)n * sizeof(float)) : 0u;
+    fn<<<(unsigned)grid, block_size, smem, stream>>>(d_y, d_offset, d_scale, d_cfg, d_out, d_index);
   }
   return cudaGetLastError();
 }
@@ -215,16 +328,19 @@ extern "C" gb_status_t gb_cuda_rao_wu(const float* ytilde, const uint32_t* offse
   if (status != GB_OK) return status;
   if (!gb_cuda_available()) return GB_ERR_NO_DEVICE;
 
-  if (variant == GB_CUDA_RAO_WU_WARP_SHARED) {
-    status = configure_dynamic_smem((const void*)rao_wu_philox_warp_shared, (size_t)n * sizeof(float));
-    if (status != GB_OK) return status;
-  }
-
   uint32_t draws = n - H;
   if (record > B) record = B;
   uint32_t rec_eff = (record > 0 && index != NULL && draws > 0) ? record : 0u;
+  bool rec = rec_eff > 0u;
+
+  if (variant == GB_CUDA_RAO_WU_WARP_SHARED) {
+    rao_wu_kernel_fn fn = select_rao_wu_kernel(variant, rec);
+    status = configure_dynamic_smem((const void*)fn, (size_t)n * sizeof(float));
+    if (status != GB_OK) return status;
+  }
+
   uint32_t cfg[CFG_LEN] = {H, start, k0, k1, draws, rec_eff, B};
-  size_t idx_count = rec_eff > 0 ? (size_t)rec_eff * (size_t)draws : 1u;
+  size_t idx_count = rec ? (size_t)rec_eff * (size_t)draws : 1u;
 
   float *d_y = NULL, *d_scale = NULL, *d_out = NULL;
   unsigned *d_offset = NULL, *d_cfg = NULL, *d_index = NULL;
@@ -250,8 +366,8 @@ extern "C" gb_status_t gb_cuda_rao_wu(const float* ytilde, const uint32_t* offse
   CUDA_TRY(cudaEventCreate(&ev_start), GB_ERR_RUNTIME);
   CUDA_TRY(cudaEventCreate(&ev_stop), GB_ERR_RUNTIME);
   CUDA_TRY(cudaEventRecord(ev_start, 0), GB_ERR_RUNTIME);
-  CUDA_TRY(launch_rao_wu_kernel(variant, B, n, block_size, d_y, d_offset, d_scale, d_cfg, d_out,
-                                d_index, 0),
+  CUDA_TRY(launch_rao_wu_kernel(variant, rec, B, n, block_size, d_y, d_offset, d_scale, d_cfg,
+                                d_out, d_index, 0),
            GB_ERR_RUNTIME);
   CUDA_TRY(cudaEventRecord(ev_stop, 0), GB_ERR_RUNTIME);
   CUDA_TRY(cudaEventSynchronize(ev_stop), GB_ERR_RUNTIME);
@@ -264,7 +380,7 @@ extern "C" gb_status_t gb_cuda_rao_wu(const float* ytilde, const uint32_t* offse
 
   CUDA_TRY(cudaMemcpy(out, d_out, (size_t)B * sizeof(float), cudaMemcpyDeviceToHost),
            GB_ERR_RUNTIME);
-  if (rec_eff > 0) {
+  if (rec) {
     CUDA_TRY(cudaMemcpy(index, d_index, idx_count * sizeof(unsigned), cudaMemcpyDeviceToHost),
              GB_ERR_RUNTIME);
   }
@@ -314,7 +430,8 @@ extern "C" gb_status_t gb_cuda_rao_wu_create(const float* ytilde, const uint32_t
   if (!gb_cuda_available()) return GB_ERR_NO_DEVICE;
 
   if (variant == GB_CUDA_RAO_WU_WARP_SHARED) {
-    status = configure_dynamic_smem((const void*)rao_wu_philox_warp_shared, (size_t)n * sizeof(float));
+    status = configure_dynamic_smem((const void*)rao_wu_philox_warp_shared,
+                                    (size_t)n * sizeof(float));
     if (status != GB_OK) return status;
   }
 
@@ -352,9 +469,9 @@ extern "C" gb_status_t gb_cuda_rao_wu_create(const float* ytilde, const uint32_t
 
   if (h->use_graph) {
     CUDA_TRY(cudaStreamBeginCapture(h->stream, cudaStreamCaptureModeThreadLocal), GB_ERR_RUNTIME);
-    cudaError_t launch_err = launch_rao_wu_kernel(h->variant, h->B, h->n, h->block_size, h->d_y,
-                                                  h->d_offset, h->d_scale, h->d_cfg, h->d_out,
-                                                  h->d_index, h->stream);
+    cudaError_t launch_err = launch_rao_wu_kernel(h->variant, false, h->B, h->n, h->block_size,
+                                                  h->d_y, h->d_offset, h->d_scale, h->d_cfg,
+                                                  h->d_out, h->d_index, h->stream);
     cudaError_t end_err = cudaStreamEndCapture(h->stream, &h->graph);
     if (launch_err != cudaSuccess || end_err != cudaSuccess) {
       status = GB_ERR_RUNTIME;
@@ -382,8 +499,9 @@ extern "C" gb_status_t gb_cuda_rao_wu_run(gb_cuda_rao_wu_handle_t* h, float* out
   if (h->use_graph) {
     if (cudaGraphLaunch(h->graph_exec, h->stream) != cudaSuccess) return GB_ERR_RUNTIME;
   } else {
-    if (launch_rao_wu_kernel(h->variant, h->B, h->n, h->block_size, h->d_y, h->d_offset, h->d_scale,
-                             h->d_cfg, h->d_out, h->d_index, h->stream) != cudaSuccess) {
+    if (launch_rao_wu_kernel(h->variant, false, h->B, h->n, h->block_size, h->d_y, h->d_offset,
+                             h->d_scale, h->d_cfg, h->d_out, h->d_index, h->stream) !=
+        cudaSuccess) {
       return GB_ERR_RUNTIME;
     }
   }

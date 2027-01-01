@@ -1,4 +1,4 @@
-"""Thin Python bindings for gpu-bootstrap (C11/OpenMP/AVX-512 + CUDA + Metal + Triton)."""
+"""Thin Python bindings for gpu-bootstrap (C11/OpenMP/GCD + CUDA + Metal + Triton)."""
 
 from __future__ import annotations
 
@@ -24,13 +24,16 @@ from .survey import (
     model_assisted_replicates,
     rao_wu,
 )
-from .triton_gemm import bootstrap_sums, bootstrap_sums_cpu, weights, weights_cpu
+from .triton_gemm import bootstrap_sums, bootstrap_sums_stream, weights
 
 __all__ = [
     "runtime_info",
     "philox4x32",
     "draw_indices",
     "seed_to_key",
+    "bootstrap_sums",
+    "bootstrap_sums_stream",
+    "weights",
     "StratifiedSample",
     "rao_wu",
     "batched_wls",
@@ -39,10 +42,6 @@ __all__ = [
     "correlation_from_sums",
     "jackknife_correlation",
     "intervals",
-    "bootstrap_sums",
-    "bootstrap_sums_cpu",
-    "weights",
-    "weights_cpu",
 ]
 
 _CUDA_IID_VARIANTS = {
@@ -54,15 +53,17 @@ _CUDA_IID_VARIANTS = {
 
 
 def runtime_info() -> dict[str, Any]:
-    """Report compiled native backend capabilities (CPU OpenMP/AVX-512, Metal, CUDA)."""
+    """Report compiled native backend capabilities (CPU threading/SIMD, Metal, CUDA)."""
     lib = load_lib()
     cuda_buf = ctypes.create_string_buffer(128)
     has_cuda = bool(lib.gb_cuda_available())
     if has_cuda:
         lib.gb_cuda_device_name(cuda_buf, 128)
     metal_name = lib.gb_metal_device_name()
+    threading_name = lib.gb_threading_backend()
     return {
         "library": lib_origin(),
+        "threading": threading_name.decode("utf-8") if threading_name else "serial",
         "openmp": bool(lib.gb_openmp_enabled()),
         "threads": int(lib.gb_threads_available()),
         "simd_bits": int(lib.gb_simd_bits()),

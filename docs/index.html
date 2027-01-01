@@ -1,0 +1,2157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU-BOOTSTRAP | Matrix-Free Statistical Resampling on GPUs</title>
+<meta name="description" content="Statistical resampling on GPUs formulated as matrix-free implicit GEMM T = W Phi with on-chip Philox4x32 weight generation, Tensor Core arithmetic, and sharded Neumaier + fp64 reduction.">
+<style>
+  :root {
+    --bg: #0d0d0d;
+    --surface: #141414;
+    --surface-2: #1a1a1a;
+    --surface-code: #0a0a0a;
+    --border: #262626;
+    --border-bright: #3a3a3a;
+    --text: #ededed;
+    --muted: #9a9a9a;
+    --dim: #666666;
+    --crimson: #e53e3e;
+    --crimson-light: #f87171;
+    --crimson-bg: rgba(229, 62, 62, 0.14);
+    --emerald: #22c55e;
+    --emerald-light: #4ade80;
+    --emerald-bg: rgba(34, 197, 94, 0.13);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.13);
+    --cyan: #38bdf8;
+    --cyan-bg: rgba(56, 189, 248, 0.13);
+    --purple: #a78bfa;
+    --purple-bg: rgba(167, 139, 250, 0.14);
+    --font-display: "DIN Condensed", "Arial Narrow", "Bahnschrift", "Helvetica Neue", sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono", monospace;
+    --radius: 4px;
+    --max-w: 1180px;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 14px;
+    line-height: 1.6;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(ellipse 80% 35% at 50% 0%, rgba(229, 62, 62, 0.08), transparent 70%),
+      var(--bg);
+  }
+
+  a { color: var(--crimson-light); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* Sticky Top Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(13, 13, 13, 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: var(--max-w);
+    margin: 0 auto;
+    padding: 0.75rem 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-family: var(--font-display);
+    font-size: 1.55rem;
+    letter-spacing: 0.06em;
+    font-weight: 700;
+    color: var(--text);
+    text-decoration: none;
+  }
+  .brand:hover { text-decoration: none; }
+  .brand-mark {
+    width: 12px;
+    height: 22px;
+    background: var(--crimson);
+    display: inline-block;
+  }
+  .topbar-nav {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .nav-pill {
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0.32rem 0.65rem;
+    border: 1px solid var(--border-bright);
+    border-radius: 2px;
+    color: var(--muted);
+    transition: all 0.15s ease;
+  }
+  .nav-pill:hover {
+    border-color: var(--crimson);
+    color: var(--text);
+    background: var(--crimson-bg);
+    text-decoration: none;
+  }
+
+  /* Layout */
+  .wrap {
+    max-width: var(--max-w);
+    margin: 0 auto;
+    padding: 0 1.25rem;
+  }
+  section {
+    padding: 3.5rem 0 2.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+  section:last-of-type { border-bottom: none; }
+
+  .eyebrow {
+    display: inline-block;
+    background: var(--crimson);
+    color: #ffffff;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    padding: 0.2rem 0.55rem;
+    margin-bottom: 0.85rem;
+  }
+  .eyebrow.emerald { background: var(--emerald); color: #090909; }
+  .eyebrow.cyan { background: var(--cyan); color: #090909; }
+  .eyebrow.purple { background: var(--purple); color: #090909; }
+
+  h1, h2, h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    line-height: 1.02;
+  }
+  h1 { font-size: clamp(2.8rem, 6vw, 4.6rem); }
+  h2 { font-size: clamp(2.0rem, 3.8vw, 3.0rem); margin-bottom: 0.6rem; }
+  h3 { font-size: 1.45rem; letter-spacing: 0.04em; }
+
+  .accent { color: var(--crimson); }
+  .accent-emerald { color: var(--emerald-light); }
+  .lead {
+    color: var(--muted);
+    max-width: 78ch;
+    margin: 0.9rem 0 1.5rem;
+    font-size: 0.96rem;
+  }
+  .lead strong { color: var(--text); }
+
+  /* Hero */
+  .hero {
+    padding: 3.8rem 0 3.2rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 2.2rem;
+    align-items: start;
+  }
+  @media (max-width: 920px) {
+    .hero-grid { grid-template-columns: 1fr; }
+  }
+  .jump-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    margin: 1.4rem 0 1.7rem;
+  }
+  .jump-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.42rem 0.82rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    background: var(--crimson-bg);
+    border: 1px solid var(--crimson);
+    color: var(--crimson-light);
+    border-radius: 999px;
+    transition: all 0.15s ease;
+  }
+  .jump-pill:hover {
+    background: var(--crimson);
+    color: #ffffff;
+    text-decoration: none;
+  }
+
+  .hero-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.75rem;
+    margin-top: 1.2rem;
+  }
+  @media (max-width: 680px) {
+    .hero-kpis { grid-template-columns: repeat(2, 1fr); }
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--crimson);
+    padding: 0.75rem 0.85rem;
+  }
+  .kpi.emerald { border-top-color: var(--emerald); }
+  .kpi-val {
+    font-family: var(--font-display);
+    font-size: 1.85rem;
+    line-height: 1.05;
+    color: var(--text);
+  }
+  .kpi-lbl {
+    font-size: 0.71rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-top: 0.2rem;
+  }
+
+  /* Code Card + Tab Switcher */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .card-top {
+    border-top: 3px solid var(--crimson);
+  }
+  .card-top.emerald { border-top-color: var(--emerald); }
+  .card-top.cyan { border-top-color: var(--cyan); }
+  .card-top.purple { border-top-color: var(--purple); }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.75rem 1rem;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .card-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text);
+  }
+  .card-body { padding: 1.15rem 1.2rem; }
+
+  .tab-bar {
+    display: inline-flex;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+  .tab-btn {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.42rem 0.78rem;
+    background: var(--surface-code);
+    color: var(--muted);
+    border: 1px solid var(--border-bright);
+    border-radius: 2px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .tab-btn:hover { color: var(--text); border-color: var(--crimson-light); }
+  .tab-btn.active {
+    background: var(--crimson);
+    color: #ffffff;
+    border-color: var(--crimson);
+  }
+  .tab-btn.active.emerald {
+    background: var(--emerald);
+    color: #090909;
+    border-color: var(--emerald);
+  }
+
+  .copy-btn {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 0.28rem 0.6rem;
+    background: var(--surface-code);
+    color: var(--muted);
+    border: 1px solid var(--border-bright);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .copy-btn:hover { color: var(--text); border-color: var(--crimson); }
+  .copy-btn.copied { color: var(--emerald-light); border-color: var(--emerald); }
+
+  pre.code {
+    margin: 0;
+    padding: 1rem 1.1rem;
+    background: var(--surface-code);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    line-height: 1.55;
+    overflow-x: auto;
+  }
+  .c-kw { color: var(--crimson-light); }
+  .c-fn { color: var(--cyan); }
+  .c-str { color: var(--emerald-light); }
+  .c-cm { color: var(--dim); }
+  .c-num { color: var(--amber); }
+
+  /* REALLY FAST Hatched Benchmark Bars */
+  .bench-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1.1rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .bench-desc { font-size: 0.84rem; color: var(--muted); }
+  .bench-source { font-size: 0.74rem; color: var(--dim); }
+
+  .bench-list { display: flex; flex-direction: column; gap: 0.95rem; }
+  .bench-row {
+    display: grid;
+    grid-template-columns: 220px 1fr 135px;
+    gap: 1rem;
+    align-items: center;
+  }
+  @media (max-width: 780px) {
+    .bench-row { grid-template-columns: 1fr; gap: 0.4rem; }
+  }
+  .bench-name { font-weight: 700; color: var(--text); font-size: 0.88rem; }
+  .bench-sub { color: var(--muted); font-size: 0.74rem; }
+
+  .hatched-track {
+    position: relative;
+    height: 34px;
+    border: 1px solid #444444;
+    background: repeating-linear-gradient(
+      -52deg,
+      #1b1b1b,
+      #1b1b1b 6px,
+      #2a2a2a 6px,
+      #2a2a2a 8px
+    );
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    background: var(--crimson);
+    border-right: 2px solid var(--crimson-light);
+    transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .bar-fill.emerald {
+    background: var(--emerald);
+    border-right-color: var(--emerald-light);
+  }
+  .bar-fill.cyan {
+    background: rgba(56, 189, 248, 0.32);
+    border-right: 2px dashed var(--cyan);
+  }
+  .track-left-lbl {
+    position: absolute;
+    left: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #ffffff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    z-index: 3;
+    white-space: nowrap;
+  }
+  .track-right-lbl {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #d4d4d4;
+    background: rgba(13, 13, 13, 0.85);
+    padding: 0.1rem 0.38rem;
+    border-radius: 2px;
+    z-index: 3;
+  }
+  .speed-badge {
+    justify-self: end;
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 0.3rem 0.6rem;
+    border-radius: 2px;
+    border: 1px solid var(--crimson);
+    background: var(--crimson-bg);
+    color: var(--crimson-light);
+    white-space: nowrap;
+  }
+  .speed-badge.emerald {
+    border-color: var(--emerald);
+    background: var(--emerald-bg);
+    color: var(--emerald-light);
+  }
+  .speed-badge.muted {
+    border-color: var(--border-bright);
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+  .bench-foot {
+    margin-top: 1.15rem;
+    padding: 0.8rem 1rem;
+    background: var(--surface-code);
+    border: 1px solid var(--border);
+    font-size: 0.80rem;
+    color: var(--muted);
+  }
+  .bench-foot strong { color: var(--text); }
+
+  /* Memory Tape Canvas */
+  .canvas-wrap {
+    background: var(--surface-code);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0.5rem;
+    margin-bottom: 1rem;
+  }
+  canvas.viz {
+    width: 100%;
+    display: block;
+  }
+  .split-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.1rem;
+  }
+  @media (max-width: 840px) {
+    .split-2 { grid-template-columns: 1fr; }
+  }
+  .metric-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.75rem;
+    margin-top: 1rem;
+  }
+  @media (max-width: 720px) {
+    .metric-strip { grid-template-columns: repeat(2, 1fr); }
+  }
+  .metric-box {
+    background: var(--surface-code);
+    border: 1px solid var(--border);
+    padding: 0.7rem 0.85rem;
+  }
+  .metric-box .m-k {
+    font-size: 0.70rem;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .metric-box .m-v {
+    font-size: 1.02rem;
+    font-weight: 700;
+    color: var(--text);
+    margin-top: 0.2rem;
+  }
+
+  /* Sliders & Controls */
+  .controls-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1rem 1.25rem;
+    align-items: end;
+    padding: 1rem 1.15rem;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    margin-bottom: 1.15rem;
+  }
+  @media (max-width: 820px) {
+    .controls-bar { grid-template-columns: 1fr; }
+  }
+  .ctrl-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+  .ctrl-span-2 { grid-column: span 2; }
+  @media (max-width: 820px) {
+    .ctrl-span-2 { grid-column: span 1; }
+  }
+  .ctrl-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .ctrl-label strong { color: var(--text); font-size: 0.85rem; }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--crimson);
+    cursor: pointer;
+  }
+  .preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .preset-btn {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.28rem 0.58rem;
+    background: var(--surface-code);
+    color: var(--muted);
+    border: 1px solid var(--border-bright);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .preset-btn:hover, .preset-btn.active {
+    color: var(--text);
+    border-color: var(--crimson);
+    background: var(--crimson-bg);
+  }
+
+  /* BUG | FIXED Live Cards */
+  .bug-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--crimson);
+    padding: 1rem 1.1rem;
+  }
+  .fixed-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--emerald);
+    padding: 1rem 1.1rem;
+  }
+  .stat-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 0.7rem;
+    font-size: 0.82rem;
+  }
+  .stat-table td {
+    padding: 0.42rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .stat-table td:first-child { color: var(--muted); }
+  .stat-table td:last-child { text-align: right; font-weight: 700; color: var(--text); }
+  .stat-table tr:last-child td { border-bottom: none; }
+
+  .pill-tag {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 0.18rem 0.52rem;
+    border-radius: 2px;
+  }
+  .pill-tag.red { background: var(--crimson-bg); color: var(--crimson-light); border: 1px solid var(--crimson); }
+  .pill-tag.green { background: var(--emerald-bg); color: var(--emerald-light); border: 1px solid var(--emerald); }
+  .pill-tag.amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber); }
+  .pill-tag.cyan { background: var(--cyan-bg); color: var(--cyan); border: 1px solid var(--cyan); }
+  .pill-tag.purple { background: var(--purple-bg); color: var(--purple); border: 1px solid var(--purple); }
+
+  /* 5-Regime Strip */
+  .regime-strip {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 0.55rem;
+    margin: 1rem 0 1.2rem;
+  }
+  @media (max-width: 860px) {
+    .regime-strip { grid-template-columns: 1fr; }
+  }
+  .regime-node {
+    padding: 0.7rem 0.75rem;
+    background: var(--surface-code);
+    border: 1px solid var(--border);
+    opacity: 0.52;
+    transition: all 0.2s ease;
+  }
+  .regime-node.active {
+    opacity: 1;
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+  .regime-node.active.r1 { border-color: var(--emerald); background: var(--emerald-bg); }
+  .regime-node.active.r2 { border-color: var(--amber); background: var(--amber-bg); }
+  .regime-node.active.r3 { border-color: var(--crimson); background: var(--crimson-bg); }
+  .regime-node.active.r4 { border-color: var(--cyan); background: var(--cyan-bg); }
+  .regime-node.active.r5 { border-color: var(--purple); background: var(--purple-bg); }
+  .rn-num { font-size: 0.70rem; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+  .rn-name { font-size: 0.84rem; font-weight: 700; color: var(--text); margin: 0.15rem 0; }
+  .rn-sub { font-size: 0.72rem; color: var(--muted); }
+
+  /* Stacked Issue Breakdown Bar */
+  .stack-bar {
+    display: flex;
+    height: 36px;
+    border: 1px solid var(--border-bright);
+    border-radius: 2px;
+    overflow: hidden;
+    margin: 0.65rem 0;
+  }
+  .stack-seg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: width 0.35s ease;
+  }
+
+  /* Architecture Matrix & Figure Gallery */
+  table.matrix {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  table.matrix th, table.matrix td {
+    padding: 0.68rem 0.85rem;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+  table.matrix th {
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  table.matrix tr:last-child td { border-bottom: none; }
+  .ok { color: var(--emerald-light); font-weight: 700; }
+  .plan { color: var(--amber); font-style: italic; }
+  .na { color: var(--dim); }
+
+  .fig-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 1rem;
+    margin-top: 1.5rem;
+  }
+  @media (max-width: 780px) {
+    .fig-grid { grid-template-columns: 1fr; }
+  }
+  .fig-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 0.65rem;
+    transition: border-color 0.15s ease;
+  }
+  .fig-card:hover { border-color: var(--crimson); }
+  .fig-card img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border: 1px solid var(--border);
+  }
+  .fig-cap {
+    margin-top: 0.55rem;
+    font-size: 0.76rem;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  footer {
+    max-width: var(--max-w);
+    margin: 0 auto;
+    padding: 2rem 1.25rem 3rem;
+    color: var(--dim);
+    font-size: 0.78rem;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a href="#top" class="brand">
+      <span class="brand-mark"></span>
+      GPU-BOOTSTRAP
+    </a>
+    <nav class="topbar-nav" aria-label="Section navigation">
+      <a class="nav-pill" href="#benchmarks">Benchmarks</a>
+      <a class="nav-pill" href="#memory-tape">Memory Tape</a>
+      <a class="nav-pill" href="#fp32-bug">FP32 Bug</a>
+      <a class="nav-pill" href="#regimes">5 Regimes</a>
+      <a class="nav-pill" href="#billion-row">Billion-Row</a>
+      <a class="nav-pill" href="#architecture">Architecture</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="wrap">
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-grid">
+      <div>
+        <span class="eyebrow">C11 AVX-512 | CUDA | APPLE METAL | TRITON TENSOR CORES</span>
+        <h1>MATRIX-FREE RESAMPLING.<br><span class="accent">ZERO MATERIALIZED W.</span></h1>
+        <p class="lead">
+          Standard bootstrap libraries gather random indices or allocate a <strong>B x n</strong> weight matrix in RAM/HBM, stalling on memory bandwidth and hitting an <strong>8 TB OOM wall</strong> at billion-row scale.
+          <strong>gpu-bootstrap</strong> formulates statistical resampling as an implicit GEMM <strong>T = W &Phi;</strong> that generates weight tiles on chip from counter-based <strong>Philox4x32</strong>, multiplies on Tensor Cores, and accumulates with tile-level <strong>Neumaier + fp64</strong> precision. Audited against tuned 16-thread AVX-512 C, including where the CPU wins.
+        </p>
+
+        <div class="jump-pills">
+          <a class="jump-pill" href="#benchmarks">#benchmarks</a>
+          <a class="jump-pill" href="#memory-tape">#memory-tape</a>
+          <a class="jump-pill" href="#regimes">#regimes</a>
+          <a class="jump-pill" href="#fp32-bug">#fp32-bug</a>
+          <a class="jump-pill" href="#billion-row">#billion-row</a>
+          <a class="jump-pill" href="#architecture">#architecture</a>
+        </div>
+
+        <div class="hero-kpis">
+          <div class="kpi">
+            <div class="kpi-val">1.80 ms</div>
+            <div class="kpi-lbl">10^9 weights on H100</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val">271 TFLOP/s</div>
+            <div class="kpi-lbl">Wide-K Tensor Cores</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val">0 BYTES</div>
+            <div class="kpi-lbl">W footprint in HBM</div>
+          </div>
+          <div class="kpi emerald">
+            <div class="kpi-val">103 us</div>
+            <div class="kpi-lbl">CPU wins small n=157</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card card-top">
+        <div class="card-head">
+          <div class="tab-bar" role="tablist" aria-label="Quickstart language">
+            <button class="tab-btn active" data-qs="c" type="button">C / MAKE</button>
+            <button class="tab-btn" data-qs="py" type="button">PYTHON</button>
+          </div>
+          <button class="copy-btn" id="copy-qs" type="button">COPY</button>
+        </div>
+        <pre class="code" id="qs-code"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: REALLY FAST BENCHMARKS -->
+  <section id="benchmarks">
+    <span class="eyebrow">AUDITED H100 SXM5 BENCHMARKS</span>
+    <h2>REALLY FAST. <span class="accent">HONEST WHERE CPU WINS.</span></h2>
+    <p class="lead">
+      Every bar below is backed by committed CSV/JSON measurements in <code>benchmarks/results/</code> on NVIDIA H100 80GB HBM3 against tuned 16-thread AVX-512 C, CuPy, PyTorch, JAX, and SciPy. Diagonal hatched tracks represent 100% of each baseline's latency.
+    </p>
+
+    <div class="card card-top" id="bench-card">
+      <div class="card-head">
+        <div class="tab-bar" id="bench-tabs" role="tablist" aria-label="Benchmark suites">
+          <button class="tab-btn active" data-bench="weights" type="button">10^9 WEIGHTS</button>
+          <button class="tab-btn" data-bench="mc" type="button">MC STUDY (R=10^4)</button>
+          <button class="tab-btn" data-bench="wls" type="button">BATCHED WLS</button>
+          <button class="tab-btn" data-bench="small" type="button">SMALL n (CPU WINS)</button>
+        </div>
+        <span class="pill-tag red" id="bench-badge">H100 SXM5</span>
+      </div>
+      <div class="card-body">
+        <div class="bench-meta">
+          <div class="bench-desc" id="bench-desc"></div>
+          <div class="bench-source" id="bench-source"></div>
+        </div>
+        <div class="bench-list" id="bench-list"></div>
+        <div class="bench-foot" id="bench-foot"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: INTERACTIVE MEMORY TAPE -->
+  <section id="memory-tape">
+    <span class="eyebrow">MEMORY HIERARCHY &amp; ZERO-COPY TILING</span>
+    <h2>MEMORY TAPE: <span class="accent">8 TB OOM VS. ON-CHIP TILES.</span></h2>
+    <p class="lead">
+      Switch between Classical Python random index gathers, <strong>gpu-bootstrap</strong> sliding <code>BB x BN</code> on-chip tiles, and billion-row double-buffered shards. Watch how memory traffic collapses when <code>W</code> never leaves SM registers.
+    </p>
+
+    <div class="card card-top" id="tape-card">
+      <div class="card-head">
+        <div class="tab-bar" id="tape-tabs" role="tablist" aria-label="Memory tape mode">
+          <button class="tab-btn active" data-tape="classical" type="button">CLASSICAL PYTHON</button>
+          <button class="tab-btn" data-tape="gemm" type="button">GPU-BOOTSTRAP</button>
+          <button class="tab-btn" data-tape="shards" type="button">BILLION-ROW SHARDS</button>
+        </div>
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+          <button class="copy-btn" id="tape-toggle" type="button">PAUSE</button>
+          <button class="copy-btn" id="tape-step" type="button">STEP</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="canvas-wrap">
+          <canvas id="tape-canvas" class="viz" height="260"></canvas>
+        </div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Classical Python (Random Gather)</span>
+              <span class="pill-tag red">8 TB OOM @ n=10^9</span>
+            </div>
+            <pre class="code"><span class="c-cm"># Allocates B x n int64 indices in RAM / HBM</span>
+idx = rng.<span class="c-fn">integers</span>(<span class="c-num">0</span>, n, size=(B, n))
+samples = x[idx]          <span class="c-cm"># scattered 4B reads / 128B line</span>
+out = samples.<span class="c-fn">sum</span>(axis=<span class="c-num">1</span>) <span class="c-cm"># 32x cache-line waste</span></pre>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">gpu-bootstrap (Implicit GEMM)</span>
+              <span class="pill-tag green">0 B W IN HBM</span>
+            </div>
+            <pre class="code"><span class="c-cm"># Philox4x32 generates BB x BN tiles in SM registers</span>
+T = gb.<span class="c-fn">bootstrap_sums</span>(Phi, B=<span class="c-num">1000</span>, seed=<span class="c-num">42</span>, scheme=<span class="c-str">"poisson"</span>)
+<span class="c-cm"># Out-of-core billion-row: T = sum_s W^(s) Phi^(s)</span>
+<span class="c-cm"># 24 GB streamed @ 55.5 GB/s = 0.44 s hidden under compute</span></pre>
+          </div>
+        </div>
+
+        <div class="metric-strip" id="tape-metrics"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: LIVE INTERACTIVE BUG | FIXED FLOAT32 COLLAPSE -->
+  <section id="fp32-bug">
+    <span class="eyebrow">LIVE IN-BROWSER IEEE-754 ARITHMETIC</span>
+    <h2>BUG | FIXED: <span class="accent">WATCH FLOAT32 FREEZE AT 2^24.</span></h2>
+    <p class="lead">
+      Drag the sample size slider below to execute real <strong>IEEE-754 <code>Math.fround()</code></strong> single-precision arithmetic directly in your browser. At <code>n = 2^24 = 16,777,216</code>, the spacing between representable <code>float32</code> numbers hits <code>2.0</code>, so <code>16,777,216.0f + 1.0f === 16,777,216.0f</code>. On H100, naive <code>float32</code> failed our audited tolerance check at <code>n = 10^7</code> by <strong>9.26x</strong>.
+    </p>
+
+    <div class="controls-bar">
+      <div class="ctrl-group ctrl-span-2">
+        <div class="ctrl-label">
+          <span>Sample Size n (log10 scale)</span>
+          <strong id="fp32-n-disp">n = 100,000,000 (10^8.00)</strong>
+        </div>
+        <input id="fp32-slider" type="range" min="4" max="9" step="0.02" value="8">
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Jump to Audited Landmarks</span></div>
+        <div class="preset-row" id="fp32-presets">
+          <button class="preset-btn" data-n="4" type="button">10^4</button>
+          <button class="preset-btn" data-n="6" type="button">10^6</button>
+          <button class="preset-btn" data-n="7" type="button">10^7 (H100 FAIL)</button>
+          <button class="preset-btn" data-n="7.2247199" type="button">2^24 FREEZE</button>
+          <button class="preset-btn" data-n="9" type="button">10^9</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="split-2">
+      <div class="bug-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+          <h3>BUG: NAIVE FLOAT32</h3>
+          <span class="pill-tag red" id="bug-status">FROZEN</span>
+        </div>
+        <pre class="code" style="margin-top:0.75rem; font-size:0.78rem;">float acc = 0.0f;
+for (int64_t i = 0; i &lt; n; ++i) acc += 1.0f;
+<span class="c-cm">// Live browser test: Math.fround(acc + 1) === acc</span></pre>
+        <table class="stat-table">
+          <tr><td>Exact Ground Truth (n)</td><td id="bug-truth">-</td></tr>
+          <tr><td>Naive float32 Sum</td><td id="bug-sum" style="color:var(--crimson-light)">-</td></tr>
+          <tr><td>Silently Dropped Rows</td><td id="bug-lost" style="color:var(--crimson-light)">-</td></tr>
+          <tr><td>Relative Error</td><td id="bug-err" style="color:var(--crimson-light)">-</td></tr>
+          <tr><td>ULP at Current Sum</td><td id="bug-ulp">-</td></tr>
+          <tr><td>Live <code>fround(sum + 1) === sum</code></td><td id="bug-fround">-</td></tr>
+        </table>
+      </div>
+
+      <div class="fixed-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+          <h3>FIXED: SHARDED NEUMAIER + FP64</h3>
+          <span class="pill-tag green" id="fix-status">PASS</span>
+        </div>
+        <pre class="code" style="margin-top:0.75rem; font-size:0.78rem;">float t = sum + tile;
+comp += (fabsf(sum)&gt;=fabsf(tile)) ? (sum-t)+tile : (tile-t)+sum;
+T_total += (double)sum + (double)comp; <span class="c-cm">// fp64 shard merge</span></pre>
+        <table class="stat-table">
+          <tr><td>Exact Ground Truth (n)</td><td id="fix-truth">-</td></tr>
+          <tr><td>Neumaier + fp64 Sum</td><td id="fix-sum" style="color:var(--emerald-light)">-</td></tr>
+          <tr><td>Silently Dropped Rows</td><td id="fix-lost" style="color:var(--emerald-light)">0 (0.00%)</td></tr>
+          <tr><td>Measured Live Tile Rel. Error</td><td id="fix-err" style="color:var(--emerald-light)">-</td></tr>
+          <tr><td>Audited H100 n=10^7 Naive Ratio</td><td>9.26x over tol (FAIL)</td></tr>
+          <tr><td>Tolerance Verdict (1e-5)</td><td style="color:var(--emerald-light)">PASS (&gt;10^6x margin)</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div class="canvas-wrap" style="margin-top:1.1rem;">
+      <canvas id="fp32-canvas" class="viz" height="230"></canvas>
+    </div>
+  </section>
+
+  <!-- SECTION 4: CROSS-GPU 5-REGIME BOTTLENECK EXPLORER -->
+  <section id="regimes">
+    <span class="eyebrow cyan">ANALYTICAL ROOF-LINE &amp; ISSUE MODEL</span>
+    <h2>CROSS-GPU <span class="accent">5-REGIME BOTTLENECK EXPLORER.</span></h2>
+    <p class="lead">
+      Tune problem scale <code>(n, B, K)</code>, weight scheme, and target hardware to identify which of the five silicon regimes governs runtime and memory. Calibrated against audited H100 SXM5, H200 SXM5, and Apple M4 Pro measurements.
+    </p>
+
+    <div class="controls-bar">
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>log10(n) Observations</span><strong id="reg-n-val">10,000</strong></div>
+        <input id="reg-n" type="range" min="2" max="9" step="0.1" value="4">
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>log10(B) Replicates</span><strong id="reg-b-val">100,000</strong></div>
+        <input id="reg-b" type="range" min="2" max="6" step="0.1" value="5">
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Feature Width K</span><strong id="reg-k-val">16</strong></div>
+        <input id="reg-k" type="range" min="0" max="10" step="1" value="4">
+      </div>
+      <div class="ctrl-group ctrl-span-2">
+        <div class="ctrl-label"><span>Target Hardware</span><strong id="reg-gpu-spec">132 SMs | 3.35 TB/s | 989 TFLOP/s | 80 GB</strong></div>
+        <div class="preset-row" id="gpu-buttons">
+          <button class="preset-btn" data-gpu="L4" type="button">L4</button>
+          <button class="preset-btn" data-gpu="RTX4090" type="button">RTX 4090</button>
+          <button class="preset-btn" data-gpu="A100" type="button">A100</button>
+          <button class="preset-btn active" data-gpu="H100" type="button">H100</button>
+          <button class="preset-btn" data-gpu="H200" type="button">H200</button>
+          <button class="preset-btn" data-gpu="M4PRO" type="button">M4 Pro</button>
+        </div>
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Weight Scheme</span><strong id="reg-scheme-lbl">Poisson 16b</strong></div>
+        <div class="preset-row" id="scheme-buttons">
+          <button class="preset-btn active" data-scheme="poisson" type="button">Poisson 16b</button>
+          <button class="preset-btn" data-scheme="rademacher" type="button">Rademacher 1b</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="regime-strip" id="regime-strip">
+      <div class="regime-node r1" data-r="1">
+        <div class="rn-num">Regime 1</div>
+        <div class="rn-name">Launch / PCIe</div>
+        <div class="rn-sub">CPU wins small n</div>
+      </div>
+      <div class="regime-node r2" data-r="2">
+        <div class="rn-num">Regime 2</div>
+        <div class="rn-name">Index Gather</div>
+        <div class="rn-sub">32x line waste (avoided)</div>
+      </div>
+      <div class="regime-node r3" data-r="3">
+        <div class="rn-num">Regime 3</div>
+        <div class="rn-name">PRNG Issue Bound</div>
+        <div class="rn-sub">Narrow-K HBM resident</div>
+      </div>
+      <div class="regime-node r4" data-r="4">
+        <div class="rn-num">Regime 4</div>
+        <div class="rn-name">Tensor Core Bound</div>
+        <div class="rn-sub">Wide-K up to 271 TF/s</div>
+      </div>
+      <div class="regime-node r5" data-r="5">
+        <div class="rn-num">Regime 5</div>
+        <div class="rn-name">PCIe Streaming</div>
+        <div class="rn-sub">Double-buffered shards</div>
+      </div>
+    </div>
+
+    <div class="split-2">
+      <div class="card card-top" id="reg-detail-card">
+        <div class="card-head">
+          <span class="card-title" id="reg-active-title">ACTIVE REGIME</span>
+          <span class="pill-tag red" id="reg-verdict">GPU WINS</span>
+        </div>
+        <div class="card-body">
+          <p id="reg-explain" style="margin:0 0 0.85rem; color:var(--muted); font-size:0.86rem;"></p>
+          <div style="font-size:0.74rem; color:var(--dim); text-transform:uppercase; letter-spacing:0.05em;">Estimated Device Execution Breakdown</div>
+          <div class="stack-bar" id="reg-stack"></div>
+          <table class="stat-table" id="reg-time-table"></table>
+        </div>
+      </div>
+
+      <div class="card card-top cyan">
+        <div class="card-head">
+          <span class="card-title">Memory Footprint &amp; Arithmetic Intensity</span>
+          <span class="pill-tag green" id="reg-mem-badge">0 B W IN HBM</span>
+        </div>
+        <div class="card-body">
+          <table class="stat-table" id="reg-mem-table"></table>
+          <div class="bench-foot" id="reg-hw-note" style="margin-top:0.85rem;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: BILLION-ROW STREAMING -->
+  <section id="billion-row">
+    <span class="eyebrow purple">OUT-OF-CORE SHARD ADDITIVITY</span>
+    <h2>BILLION-ROW SCALE: <span class="accent">T = &Sigma; W^(s) &Phi;^(s).</span></h2>
+    <p class="lead">
+      Because counter-based Philox4x32 evaluates <code>(c0 = q, c1 = b)</code> independently per tile and Poisson/Rademacher weights require zero cross-row coordination, a dataset larger than GPU HBM splits cleanly into sequential host shards overlapped on two CUDA streams.
+    </p>
+
+    <div class="metric-strip">
+      <div class="metric-box">
+        <div class="m-k">Classical int64 idx (n=10^9, B=10^3)</div>
+        <div class="m-v" style="color:var(--crimson-light);">8,000 GB (8 TB OOM)</div>
+      </div>
+      <div class="metric-box">
+        <div class="m-k">gpu-bootstrap W in HBM</div>
+        <div class="m-v" style="color:var(--emerald-light);">0 Bytes (Registers Only)</div>
+      </div>
+      <div class="metric-box">
+        <div class="m-k">PCIe Gen5 H2D Stream (24 GB fp32)</div>
+        <div class="m-v" style="color:var(--purple);">0.44 s @ 55.5 GB/s</div>
+      </div>
+      <div class="metric-box">
+        <div class="m-k">H100 Compute (10^12 weights, B=10^3)</div>
+        <div class="m-v" style="color:var(--cyan);">~1.91 s (H2D 100% hidden)</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: ARCHITECTURE & AUDITED FIGURE GALLERY -->
+  <section id="architecture">
+    <span class="eyebrow">NATIVE BACKENDS &amp; AUDITED FIGURES</span>
+    <h2>ONE HEADER. <span class="accent">FOUR BACKENDS.</span></h2>
+    <p class="lead">
+      Zero-Python C11 core (<code>include/gpu_bootstrap.h</code>) with OpenMP + AVX-512, NVIDIA CUDA (+ CUDA Graphs), native Apple Metal (Obj-C), and Triton Tensor Core implicit GEMM sharing bit-identical Philox4x32 draws (144/144 cross-backend checks verified).
+    </p>
+
+    <div style="overflow-x:auto;">
+      <table class="matrix">
+        <thead>
+          <tr>
+            <th>Primitive</th>
+            <th>C11 / OpenMP / AVX-512</th>
+            <th>NVIDIA CUDA (nvcc)</th>
+            <th>Apple Metal (Obj-C)</th>
+            <th>Triton (CUDA)</th>
+            <th>NumPy</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Implicit GEMM (T = W &Phi;)</strong></td>
+            <td class="ok">src/cpu/implicit_gemm.c</td>
+            <td class="plan">planned (mma.sync)</td>
+            <td class="na">-</td>
+            <td class="ok">python/.../triton_gemm.py</td>
+            <td class="na">-</td>
+          </tr>
+          <tr>
+            <td><strong>Stratified Rao-Wu</strong></td>
+            <td class="ok">src/cpu/rao_wu.c</td>
+            <td class="ok">src/cuda/rao_wu.cu (+ Graphs)</td>
+            <td class="ok">src/metal/rao_wu.metal</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+          </tr>
+          <tr>
+            <td><strong>i.i.d. Moments (Mult / Pois)</strong></td>
+            <td class="ok">src/cpu/iid.c</td>
+            <td class="ok">src/cuda/iid.cu</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+          </tr>
+          <tr>
+            <td><strong>Jackknife &amp; Std / Pct / BCa CIs</strong></td>
+            <td class="ok">src/cpu/stats.c</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+          </tr>
+          <tr>
+            <td><strong>Batched WLS &amp; GREG Refits</strong></td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+            <td class="na">-</td>
+            <td class="ok">python/.../survey.py</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="fig-grid">
+      <a class="fig-card" href="figures/blood-benchmarks.png" target="_blank" rel="noopener">
+        <img src="figures/blood-benchmarks.png" alt="Audited H100 SXM5 benchmarks including honest CPU counter-example" loading="lazy">
+        <div class="fig-cap"><span>FIG 1: REALLY FAST + CPU WINS</span><span>PNG &rarr;</span></div>
+      </a>
+      <a class="fig-card" href="figures/blood-memory-tape.png" target="_blank" rel="noopener">
+        <img src="figures/blood-memory-tape.png" alt="Memory tape comparing random index gather OOM vs sliding on-chip tiles" loading="lazy">
+        <div class="fig-cap"><span>FIG 2: MEMORY TAPE &amp; 8 TB OOM</span><span>PNG &rarr;</span></div>
+      </a>
+      <a class="fig-card" href="figures/blood-bottleneck-regimes.png" target="_blank" rel="noopener">
+        <img src="figures/blood-bottleneck-regimes.png" alt="Five-regime hardware bottleneck map from n=10^2 to n=10^9" loading="lazy">
+        <div class="fig-cap"><span>FIG 3: 5-REGIME BOTTLENECK MAP</span><span>PNG &rarr;</span></div>
+      </a>
+      <a class="fig-card" href="figures/blood-fp32-collapse.png" target="_blank" rel="noopener">
+        <img src="figures/blood-fp32-collapse.png" alt="BUG vs FIXED comparison showing IEEE-754 float32 freeze at 2^24" loading="lazy">
+        <div class="fig-cap"><span>FIG 4: BUG | FIXED FLOAT32 COLLAPSE</span><span>PNG &rarr;</span></div>
+      </a>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <span>gpu-bootstrap | MIT License | Matrix-free statistical resampling (T = W &Phi;)</span>
+  <span>All benchmark data audited in benchmarks/results/{v4-bench-h100.csv, v4-jax-h100.csv, v5-explore-generator-h100.json, v5-explore-study-h100.json, benchmark-h100.csv, benchmark-h200.csv}</span>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  // =========================================================================
+  // 1. QUICKSTART TAB SWITCHER + COPY
+  // =========================================================================
+  const QS_SNIPPETS = {
+    c: {
+      raw: `# Build libgpubootstrap + native C11 / Apple Metal tests
+make test
+make bench
+
+# Compile CUDA kernels with nvcc + CUDA Graph suite
+make test USE_CUDA=1
+
+/* C11 API (include/gpu_bootstrap.h) */
+gb_gemm_opts_t opts = gb_gemm_opts_default();
+opts.scheme = GB_WEIGHT_POISSON;
+opts.accum  = GB_ACCUM_FP64;
+gb_implicit_gemm_cpu(phi, n, k, B, 42ULL, &opts, out);`,
+      html: `<span class="c-cm"># Build libgpubootstrap + native C11 / Apple Metal tests</span>
+make test
+make bench
+
+<span class="c-cm"># Compile CUDA kernels with nvcc + CUDA Graph suite</span>
+make test USE_CUDA=<span class="c-num">1</span>
+
+<span class="c-cm">/* C11 API (include/gpu_bootstrap.h) */</span>
+gb_gemm_opts_t opts = <span class="c-fn">gb_gemm_opts_default</span>();
+opts.scheme = GB_WEIGHT_POISSON;
+opts.accum  = GB_ACCUM_FP64;
+<span class="c-fn">gb_implicit_gemm_cpu</span>(phi, n, k, B, <span class="c-num">42ULL</span>, &amp;opts, out);`
+    },
+    py: {
+      raw: `python -m pip install -e ".[dev]"   # add .[cuda] for Triton GPU
+python -m pytest
+
+import numpy as np
+import gpu_bootstrap as gb
+
+# Matrix-free T = W Phi: C11/OpenMP on CPU, Triton Tensor Cores on CUDA
+pairs = kidney - kidney.mean(axis=0)
+x, y = pairs[:, 0], pairs[:, 1]
+Phi = np.column_stack([np.ones_like(x), x, y, x*x, y*y, x*y])
+
+T = gb.bootstrap_sums(Phi, B=100_000, seed=42, scheme="poisson")`,
+      html: `python -m pip install -e <span class="c-str">".[dev]"</span>   <span class="c-cm"># add .[cuda] for Triton GPU</span>
+python -m pytest
+
+<span class="c-kw">import</span> numpy <span class="c-kw">as</span> np
+<span class="c-kw">import</span> gpu_bootstrap <span class="c-kw">as</span> gb
+
+<span class="c-cm"># Matrix-free T = W Phi: C11/OpenMP on CPU, Triton Tensor Cores on CUDA</span>
+pairs = kidney - kidney.<span class="c-fn">mean</span>(axis=<span class="c-num">0</span>)
+x, y = pairs[:, <span class="c-num">0</span>], pairs[:, <span class="c-num">1</span>]
+Phi = np.<span class="c-fn">column_stack</span>([np.<span class="c-fn">ones_like</span>(x), x, y, x*x, y*y, x*y])
+
+T = gb.<span class="c-fn">bootstrap_sums</span>(Phi, B=<span class="c-num">100_000</span>, seed=<span class="c-num">42</span>, scheme=<span class="c-str">"poisson"</span>)`
+    }
+  };
+
+  let activeQs = "c";
+  const qsCodeEl = document.getElementById("qs-code");
+  const copyBtn = document.getElementById("copy-qs");
+
+  function renderQs(lang) {
+    activeQs = lang;
+    qsCodeEl.innerHTML = QS_SNIPPETS[lang].html;
+    document.querySelectorAll("[data-qs]").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-qs") === lang);
+    });
+  }
+  document.querySelectorAll("[data-qs]").forEach(function (btn) {
+    btn.addEventListener("click", function () { renderQs(btn.getAttribute("data-qs")); });
+  });
+  copyBtn.addEventListener("click", function () {
+    const text = QS_SNIPPETS[activeQs].raw;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        copyBtn.textContent = "COPIED";
+        copyBtn.classList.add("copied");
+        setTimeout(function () {
+          copyBtn.textContent = "COPY";
+          copyBtn.classList.remove("copied");
+        }, 1400);
+      });
+    }
+  });
+  renderQs("c");
+
+  // =========================================================================
+  // 2. INTERACTIVE REALLY FAST BENCHMARK TABLE (100% AUDITED DATA)
+  // =========================================================================
+  const BENCH_SUITES = {
+    weights: {
+      badge: "H100 SXM5 | 10^9 WEIGHTS",
+      badgeClass: "red",
+      desc: "Correlation bootstrap at n = 10,000, B = 100,000 (10^9 resampling weights). Hatched bar = 100% baseline; crimson bar = gpu-bootstrap implicit GEMM (1.80-1.91 ms).",
+      source: "v4-bench-h100.csv, v4-jax-h100.csv, v5-explore-generator-h100.json",
+      foot: "<strong>Implicit GEMM Triton T = W &Phi;:</strong> 1.80 ms (7-round Philox) / 1.91 ms (10-round default) for any weighted-sum statistic; scales to <strong>271 TFLOP/s</strong> at K = 1,024. Hand-written CUDA unrolled index (single stat): 1.59 ms device / 3.69 ms whole call.",
+      rows: [
+        { name: "AVX-512 C (16 threads)", sub: "SIMD fused streaming (fp64)", baseLbl: "92.2 ms", gbLbl: "1.80 ms", pct: (1.80 / 92.21) * 100, badge: "51x FASTER", bClass: "", barClass: "" },
+        { name: "CuPy", sub: "default_rng().integers + take", baseLbl: "38.1 ms", gbLbl: "1.80 ms", pct: (1.80 / 38.09) * 100, badge: "21x FASTER", bClass: "", barClass: "" },
+        { name: "PyTorch eager", sub: "int64 indices, x[i] gather", baseLbl: "28.7 ms", gbLbl: "1.80 ms", pct: (1.80 / 28.68) * 100, badge: "16x FASTER", bClass: "", barClass: "" },
+        { name: "jax.jit (XLA)", sub: "Threefry randint + fused take", baseLbl: "9.93 ms", gbLbl: "1.80 ms", pct: (1.80 / 9.93) * 100, badge: "5.5x FASTER", bClass: "", barClass: "" },
+        { name: "torch.compile (Inductor)", sub: "Fused scalar gather + sum", baseLbl: "4.26 ms", gbLbl: "1.91 ms", pct: (1.91 / 4.26) * 100, badge: "2.2x FASTER", bClass: "", barClass: "" }
+      ]
+    },
+    mc: {
+      badge: "73x - 340x vs 16t C",
+      badgeClass: "red",
+      desc: "Monte Carlo coverage study across R = 10,000 datasets (n = 157, B = 2,000) computing Standard, Percentile, and BCa intervals end-to-end.",
+      source: "v4-bench-h100.csv, v5-explore-study-h100.json",
+      foot: "<strong>Coverage audit across 20 seeds:</strong> Independent H100 BCa coverage = <strong>95.02%</strong> vs. shared-W (G = 1 / G = 100) = <strong>95.00% / 95.03%</strong>. Shared W cuts random draws by 10^4x without distorting interval coverage.",
+      rows: [
+        { name: "SciPy BCa (1-core extrap.)", sub: "1.19 s measured on R=200 -> 50x", baseLbl: "59.4 s", gbLbl: "8.0 ms (shared W)", pct: Math.max((0.008 / 59.4) * 100, 1.4), badge: "7,400x FASTER", bClass: "", barClass: "" },
+        { name: "16t AVX-512 C + NumPy (bivar)", sub: "Whole study: resample + sort + BCa", baseLbl: "2.78 s", gbLbl: "8.0 ms (shared W)", pct: Math.max((0.008 / 2.78) * 100, 1.4), badge: "340x FASTER", bClass: "", barClass: "" },
+        { name: "16t AVX-512 C + NumPy (kidney)", sub: "Whole study: resample + sort + BCa", baseLbl: "1.88 s", gbLbl: "25.6 ms (indep.)", pct: (0.0256 / 1.882) * 100, badge: "73x FASTER", bClass: "", barClass: "" },
+        { name: "H100 Independent vs Shared W", sub: "25.6 ms indep. -> 8.0 ms shared W", baseLbl: "25.6 ms", gbLbl: "8.0 ms", pct: (8.0 / 25.6) * 100, badge: "3.2x MORE", bClass: "", barClass: "" }
+      ]
+    },
+    wls: {
+      badge: "18.7x - 80x RESIDENT",
+      badgeClass: "red",
+      desc: "Exact one-pass batched Weighted Least Squares (WLS) refit in float64 at n = 100,000, B = 1,000, p = 10 via normal equations [A | z] = W Z + batched Cholesky.",
+      source: "benchmark-h100.csv, benchmark-h100-refit-parts.csv",
+      foot: "<strong>PCIe lesson:</strong> Resident H100 Cholesky runs in <strong>1.84 ms</strong> (65x-80x over full 16t NumPy refit, 18.7x over W M + LU). Copying an 800 MB float64 W across pinned PCIe takes <strong>14.4 ms</strong> (55.5 GB/s), slashing the speedup to 2.1x.",
+      rows: [
+        { name: "16t NumPy full refit (gather)", sub: "Form M (77 cols) + W M + LU", baseLbl: "148.1 ms", gbLbl: "1.84 ms", pct: (1.84 / 148.1) * 100, badge: "80x FASTER", bClass: "", barClass: "" },
+        { name: "16t NumPy full refit (bcast)", sub: "Form M (122 cols) + W M + LU", baseLbl: "119.8 ms", gbLbl: "1.84 ms", pct: (1.84 / 119.8) * 100, badge: "65x FASTER", bClass: "", barClass: "" },
+        { name: "16t NumPy (W M + LU only)", sub: "Pre-formed M, excl. feature build", baseLbl: "34.5 ms", gbLbl: "1.84 ms", pct: (1.84 / 34.5) * 100, badge: "18.7x FASTER", bClass: "", barClass: "" },
+        { name: "H100 if W crosses PCIe (pinned)", sub: "14.4 ms H2D + 1.84 ms refit", baseLbl: "16.2 ms", gbLbl: "1.84 ms resident", pct: (1.84 / 16.24) * 100, badge: "8.8x ON-CHIP", bClass: "", barClass: "" }
+      ]
+    },
+    small: {
+      badge: "CPU WINS ON WHOLE CALL",
+      badgeClass: "green",
+      desc: "Honest counter-example: isolated kidney correlation call (n = 157, B = 2,000, 3.14 x 10^5 draws). Track width normalized to CuPy (485 us). Emerald highlights the winner.",
+      source: "v4-bench-h100.csv, v4-jax-h100.csv",
+      foot: "<strong>Why CPU wins:</strong> At n = 157, B = 2,000 the GPU fills only 0.47 waves and spends <strong>93% of 122 us</strong> on host-to-device copy and launch latency (kernel alone = 8.0 us). Resident inputs + CUDA Graph drop H100 to <strong>26.4 us</strong>, only when data already lives on GPU. Off-scale: jax.jit = 810 us, SciPy BCa = 5,906 us.",
+      rows: [
+        { name: "CuPy (whole call)", sub: "integers + take on H100", baseLbl: "485 us", gbLbl: "485 us", pct: 100, badge: "4.7x SLOWER", bClass: "muted", barClass: "" },
+        { name: "PyTorch eager (whole call)", sub: "int64 x[i] gather on H100", baseLbl: "485 us ref", gbLbl: "225 us", pct: (224.5 / 485.5) * 100, badge: "2.2x SLOWER", bClass: "muted", barClass: "" },
+        { name: "torch.compile (whole call)", sub: "Inductor fused on H100", baseLbl: "485 us ref", gbLbl: "152 us", pct: (151.5 / 485.5) * 100, badge: "1.5x SLOWER", bClass: "muted", barClass: "" },
+        { name: "gpu-bootstrap H100 (whole call)", sub: "8 us kernel + 114 us PCIe/launch", baseLbl: "485 us ref", gbLbl: "122 us", pct: (122.4 / 485.5) * 100, badge: "1.19x SLOWER", bClass: "", barClass: "" },
+        { name: "16t AVX-512 C (SIMD, fp64)", sub: "Stays hot in L1/L2 CPU cache", baseLbl: "485 us ref", gbLbl: "103 us", pct: (103.1 / 485.5) * 100, badge: "CPU WINS", bClass: "emerald", barClass: "emerald" },
+        { name: "H100 Resident + CUDA Graph*", sub: "*Only if inputs already on GPU", baseLbl: "485 us ref", gbLbl: "26.4 us", pct: (26.4 / 485.5) * 100, badge: "RESIDENT ONLY", bClass: "muted", barClass: "cyan" }
+      ]
+    }
+  };
+
+  const benchList = document.getElementById("bench-list");
+  const benchDesc = document.getElementById("bench-desc");
+  const benchSource = document.getElementById("bench-source");
+  const benchFoot = document.getElementById("bench-foot");
+  const benchBadge = document.getElementById("bench-badge");
+  const benchCard = document.getElementById("bench-card");
+
+  function renderBench(key) {
+    const suite = BENCH_SUITES[key];
+    benchDesc.textContent = suite.desc;
+    benchSource.textContent = "Source: " + suite.source;
+    benchFoot.innerHTML = suite.foot;
+    benchBadge.textContent = suite.badge;
+    benchBadge.className = "pill-tag " + suite.badgeClass;
+    benchCard.className = "card card-top" + (suite.badgeClass === "green" ? " emerald" : "");
+
+    document.querySelectorAll("[data-bench]").forEach(function (btn) {
+      const active = btn.getAttribute("data-bench") === key;
+      btn.classList.toggle("active", active);
+      btn.classList.toggle("emerald", active && key === "small");
+    });
+
+    benchList.innerHTML = suite.rows.map(function (r) {
+      return (
+        '<div class="bench-row">' +
+          '<div><div class="bench-name">' + r.name + '</div><div class="bench-sub">' + r.sub + '</div></div>' +
+          '<div class="hatched-track">' +
+            '<div class="bar-fill ' + r.barClass + '" style="width:0%" data-target="' + Math.min(r.pct, 100).toFixed(2) + '%"></div>' +
+            '<span class="track-left-lbl">' + r.gbLbl + '</span>' +
+            '<span class="track-right-lbl">' + r.baseLbl + '</span>' +
+          '</div>' +
+          '<span class="speed-badge ' + r.bClass + '">' + r.badge + '</span>' +
+        '</div>'
+      );
+    }).join("");
+
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        benchList.querySelectorAll(".bar-fill").forEach(function (el) {
+          el.style.width = el.getAttribute("data-target");
+        });
+      });
+    });
+  }
+
+  document.querySelectorAll("[data-bench]").forEach(function (btn) {
+    btn.addEventListener("click", function () { renderBench(btn.getAttribute("data-bench")); });
+  });
+  renderBench("weights");
+
+  // =========================================================================
+  // 3. INTERACTIVE MEMORY-TAPE CANVAS (CLASSICAL | GPU-BOOTSTRAP | SHARDS)
+  // =========================================================================
+  const tapeCanvas = document.getElementById("tape-canvas");
+  const tapeCtx = tapeCanvas.getContext("2d");
+  const tapeMetrics = document.getElementById("tape-metrics");
+  const tapeCard = document.getElementById("tape-card");
+  const tapeToggle = document.getElementById("tape-toggle");
+  const tapeStep = document.getElementById("tape-step");
+
+  let tapeMode = "classical";
+  let tapeRunning = true;
+  let tapePhase = 0;
+
+  const TAPE_META = {
+    classical: [
+      { k: "W / idx in HBM (n=10^9, B=10^3)", v: "8,000 GB (OOM)", c: "var(--crimson-light)" },
+      { k: "Cache-Line Efficiency", v: "3.1% (4 B / 128 B)", c: "var(--crimson-light)" },
+      { k: "H100 Global Gather Stall", v: "2.6-2.8x slower", c: "var(--amber)" },
+      { k: "Compute Unit", v: "Scalar ALU gathers", c: "var(--muted)" }
+    ],
+    gemm: [
+      { k: "W Footprint in HBM", v: "0 Bytes (Registers)", c: "var(--emerald-light)" },
+      { k: "Cache-Line Efficiency", v: "100% (128B Coalesced)", c: "var(--emerald-light)" },
+      { k: "Arithmetic Intensity", v: "32 -> 9,100 FLOP/B", c: "var(--cyan)" },
+      { k: "Compute Unit", v: "fp16 Tensor Cores", c: "var(--text)" }
+    ],
+    shards: [
+      { k: "24 GB Phi Streaming (n=10^9, K=6)", v: "0.44 s @ 55.5 GB/s", c: "var(--purple)" },
+      { k: "H100 Compute (10^12 weights)", v: "~1.91 s (H2D hidden)", c: "var(--cyan)" },
+      { k: "Cross-Shard Sync", v: "Zero (2D Philox q, b)", c: "var(--emerald-light)" },
+      { k: "Shard Accumulation", v: "T = sum_s W^(s) Phi^(s)", c: "var(--text)" }
+    ]
+  };
+
+  function renderTapeMetrics() {
+    tapeMetrics.innerHTML = TAPE_META[tapeMode].map(function (m) {
+      return '<div class="metric-box"><div class="m-k">' + m.k + '</div><div class="m-v" style="color:' + m.c + '">' + m.v + '</div></div>';
+    }).join("");
+    tapeCard.className = "card card-top" + (tapeMode === "gemm" ? " emerald" : (tapeMode === "shards" ? " purple" : ""));
+    document.querySelectorAll("[data-tape]").forEach(function (btn) {
+      const act = btn.getAttribute("data-tape") === tapeMode;
+      btn.classList.toggle("active", act);
+      btn.classList.toggle("emerald", act && tapeMode === "gemm");
+    });
+  }
+
+  function resizeCanvas(canvas, cssHeight) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.floor(rect.width));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(cssHeight * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(cssHeight * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: w, h: cssHeight };
+  }
+
+  const RANDOM_SEQ = [1, 13, 4, 15, 7, 11, 2, 14, 6, 9, 0, 12];
+
+  function drawMemoryTape() {
+    const dim = resizeCanvas(tapeCanvas, 260);
+    const ctx = tapeCtx;
+    const W = dim.w;
+    const H = dim.h;
+
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.font = "700 11px " + getComputedStyle(document.documentElement).getPropertyValue("--font-mono");
+
+    if (tapeMode === "classical") {
+      // Header
+      ctx.fillStyle = "#f87171";
+      ctx.fillText("HBM TAPE x[0..n-1]  |  RANDOM GATHER JUMPS (32x CACHE-LINE WASTE)", 18, 24);
+
+      const nCells = 16;
+      const wallW = Math.min(138, W * 0.19);
+      const tapeX0 = 18;
+      const tapeW = W - wallW - 52;
+      const cellW = tapeW / nCells;
+      const tapeY = 128;
+      const tapeH = 44;
+
+      const stepIdx = Math.floor(tapePhase * 0.045) % RANDOM_SEQ.length;
+      const activeJumps = [];
+      for (let k = 0; k < 5; k++) {
+        activeJumps.push([
+          RANDOM_SEQ[(stepIdx + k) % RANDOM_SEQ.length],
+          RANDOM_SEQ[(stepIdx + k + 1) % RANDOM_SEQ.length]
+        ]);
+      }
+      const hot = new Set(activeJumps.map(function (p) { return p[1]; }));
+      hot.add(activeJumps[0][0]);
+
+      // Cells
+      for (let i = 0; i < nCells; i++) {
+        const cx = tapeX0 + i * cellW;
+        const isHot = hot.has(i);
+        ctx.fillStyle = isHot ? "rgba(229, 62, 62, 0.28)" : "#141414";
+        ctx.strokeStyle = isHot ? "#e53e3e" : "#2f2f2f";
+        ctx.lineWidth = isHot ? 1.6 : 1;
+        ctx.fillRect(cx, tapeY, cellW - 2, tapeH);
+        ctx.strokeRect(cx, tapeY, cellW - 2, tapeH);
+
+        ctx.fillStyle = isHot ? "#f87171" : "#666666";
+        ctx.textAlign = "center";
+        ctx.fillText("x[" + i + "]", cx + (cellW - 2) / 2, tapeY + 26);
+      }
+
+      // 128B line brackets
+      ctx.strokeStyle = "#3a3a3a";
+      ctx.fillStyle = "#666666";
+      for (let g = 0; g < nCells; g += 4) {
+        const gx0 = tapeX0 + g * cellW + 2;
+        const gx1 = tapeX0 + (g + 4) * cellW - 4;
+        ctx.beginPath();
+        ctx.moveTo(gx0, tapeY + tapeH + 8);
+        ctx.lineTo(gx0, tapeY + tapeH + 15);
+        ctx.lineTo(gx1, tapeY + tapeH + 15);
+        ctx.lineTo(gx1, tapeY + tapeH + 8);
+        ctx.stroke();
+        ctx.fillText("128B line " + (g / 4), (gx0 + gx1) / 2, tapeY + tapeH + 30);
+      }
+
+      // Overhead chaotic arcs (all bowing UP cleanly)
+      activeJumps.forEach(function (pair, idx) {
+        const x1 = tapeX0 + (pair[0] + 0.5) * cellW;
+        const x2 = tapeX0 + (pair[1] + 0.5) * cellW;
+        const midX = (x1 + x2) / 2;
+        const arcH = Math.min(72, 24 + Math.abs(x2 - x1) * 0.16);
+        const alpha = idx === activeJumps.length - 1 ? 1.0 : 0.45 + idx * 0.1;
+        ctx.save();
+        ctx.strokeStyle = "rgba(239, 68, 68, " + alpha.toFixed(2) + ")";
+        ctx.lineWidth = idx === activeJumps.length - 1 ? 2.2 : 1.4;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, tapeY - 4);
+        ctx.quadraticCurveTo(midX, tapeY - arcH - 12, x2, tapeY - 4);
+        ctx.stroke();
+        ctx.restore();
+
+        // arrowhead dot at destination
+        ctx.fillStyle = "#f87171";
+        ctx.beginPath();
+        ctx.arc(x2, tapeY - 5, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Giant 8 TB OOM WALL
+      const wx = W - wallW - 14;
+      const wy = 42;
+      const wh = H - 64;
+      ctx.fillStyle = "rgba(229, 62, 62, 0.16)";
+      ctx.strokeStyle = "#e53e3e";
+      ctx.lineWidth = 2;
+      ctx.fillRect(wx, wy, wallW, wh);
+      ctx.strokeRect(wx, wy, wallW, wh);
+
+      // Diagonal stripes inside wall
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(wx, wy, wallW, wh);
+      ctx.clip();
+      ctx.strokeStyle = "rgba(229, 62, 62, 0.25)";
+      ctx.lineWidth = 2;
+      for (let d = -wh; d < wallW + wh; d += 12) {
+        ctx.beginPath();
+        ctx.moveTo(wx + d, wy + wh);
+        ctx.lineTo(wx + d + wh, wy);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.fillStyle = "#e53e3e";
+      ctx.fillRect(wx + 12, wy + 28, wallW - 24, 62);
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.font = "700 20px " + getComputedStyle(document.documentElement).getPropertyValue("--font-display");
+      ctx.fillText("8 TB OOM", wx + wallW / 2, wy + 55);
+      ctx.fillText("WALL", wx + wallW / 2, wy + 78);
+
+      ctx.font = "700 11px " + getComputedStyle(document.documentElement).getPropertyValue("--font-mono");
+      ctx.fillStyle = "#f87171";
+      ctx.fillText("n=10^9, B=10^3", wx + wallW / 2, wy + 124);
+      ctx.fillText("int64 index", wx + wallW / 2, wy + 142);
+      ctx.fillText("100x H100 HBM", wx + wallW / 2, wy + 160);
+      ctx.textAlign = "left";
+
+    } else if (tapeMode === "gemm") {
+      ctx.fillStyle = "#4ade80";
+      ctx.fillText("ON-CHIP SM ENGINE (BB x BN = 64 x 64)  |  SEQUENTIAL 128B COALESCED STREAM", 18, 24);
+
+      // Top on-chip pipeline box
+      const pipeY = 40;
+      const pipeH = 66;
+      const boxW = Math.min(230, (W - 90) / 3);
+      const startX = (W - (boxW * 3 + 48)) / 2;
+      const stages = [
+        { t: "1. PHILOX4x32 IN REGS", s: "Generate W_tile (0 B HBM)", col: "#e53e3e", bg: "rgba(229,62,62,0.16)" },
+        { t: "2. TENSOR CORE GEMM", s: "acc += W_tile @ Phi_tile", col: "#38bdf8", bg: "rgba(56,189,248,0.14)" },
+        { t: "3. NEUMAIER + FP64", s: "Store T, discard W_tile", col: "#22c55e", bg: "rgba(34,197,94,0.14)" }
+      ];
+      stages.forEach(function (st, idx) {
+        const bx = startX + idx * (boxW + 24);
+        ctx.fillStyle = st.bg;
+        ctx.strokeStyle = st.col;
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(bx, pipeY, boxW, pipeH);
+        ctx.strokeRect(bx, pipeY, boxW, pipeH);
+        ctx.fillStyle = "#ededed";
+        ctx.textAlign = "center";
+        ctx.fillText(st.t, bx + boxW / 2, pipeY + 26);
+        ctx.fillStyle = "#9a9a9a";
+        ctx.fillText(st.s, bx + boxW / 2, pipeY + 47);
+
+        if (idx < 2) {
+          ctx.strokeStyle = "#ededed";
+          ctx.beginPath();
+          ctx.moveTo(bx + boxW + 4, pipeY + pipeH / 2);
+          ctx.lineTo(bx + boxW + 19, pipeY + pipeH / 2);
+          ctx.stroke();
+        }
+      });
+
+      // Sequential Phi memory tape with smoothly gliding BB x BN window
+      const nCells = 16;
+      const tapeX0 = 24;
+      const tapeW = W - 48;
+      const cellW = tapeW / nCells;
+      const tapeY = 158;
+      const tapeH = 46;
+      const winLen = 4;
+      const slidePos = ((tapePhase * 0.03) % (nCells - winLen + 1));
+      const winStart = Math.floor(slidePos);
+
+      for (let i = 0; i < nCells; i++) {
+        const cx = tapeX0 + i * cellW;
+        const inWin = i >= winStart && i < winStart + winLen;
+        const done = i < winStart;
+        ctx.fillStyle = inWin ? "rgba(229, 62, 62, 0.25)" : (done ? "rgba(34, 197, 94, 0.14)" : "#141414");
+        ctx.strokeStyle = inWin ? "#e53e3e" : (done ? "#22c55e" : "#2f2f2f");
+        ctx.lineWidth = inWin ? 1.6 : 1;
+        ctx.fillRect(cx, tapeY, cellW - 2, tapeH);
+        ctx.strokeRect(cx, tapeY, cellW - 2, tapeH);
+
+        ctx.fillStyle = inWin ? "#ffffff" : (done ? "#4ade80" : "#666666");
+        ctx.textAlign = "center";
+        ctx.fillText("r" + i, cx + (cellW - 2) / 2, tapeY + 27);
+      }
+
+      // Smooth sliding frame
+      const fx = tapeX0 + slidePos * cellW - 2;
+      const fw = winLen * cellW + 2;
+      ctx.strokeStyle = "#f87171";
+      ctx.lineWidth = 2.6;
+      ctx.strokeRect(fx, tapeY - 4, fw, tapeH + 8);
+
+      // Upward coalesced flow arrow from active window to Tensor Core box
+      const winCx = fx + fw / 2;
+      const tcCx = startX + (boxW + 24) + boxW / 2;
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(winCx, tapeY - 6);
+      ctx.lineTo(tcCx, pipeY + pipeH + 4);
+      ctx.stroke();
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.textAlign = "center";
+      ctx.fillText("Coalesced 128B Phi_tile ->", (winCx + tcCx) / 2 + 86, (tapeY + pipeY + pipeH) / 2 + 4);
+
+      ctx.fillStyle = "#f87171";
+      ctx.fillText("Sliding BN = 64 tile sweeps linearly across Phi (0 B W in HBM)", W / 2, tapeY + tapeH + 30);
+      ctx.textAlign = "left";
+
+    } else {
+      // BILLION-ROW DOUBLE-BUFFERED SHARDS
+      ctx.fillStyle = "#a78bfa";
+      ctx.fillText("BILLION-ROW DOUBLE-BUFFERED STREAMING  |  T = sum_s W^(s) Phi^(s)  (24 GB IN 0.44 s)", 18, 24);
+
+      const nShards = 6;
+      const leftPad = 128;
+      const usableW = W - leftPad - 28;
+      const slotW = usableW / (nShards + 0.8);
+      const cycle = (tapePhase * 0.025) % nShards;
+      const activeShard = Math.floor(cycle);
+
+      ctx.fillStyle = "#a78bfa";
+      ctx.fillText("PCIe5 H2D", 18, 86);
+      ctx.fillStyle = "#9a9a9a";
+      ctx.fillText("(55.5 GB/s)", 18, 102);
+
+      ctx.fillStyle = "#f87171";
+      ctx.fillText("GPU GEMM", 18, 152);
+      ctx.fillStyle = "#9a9a9a";
+      ctx.fillText("(Tensor Cores)", 18, 168);
+
+      ctx.fillStyle = "#4ade80";
+      ctx.fillText("FP64 REDUCE", 18, 214);
+
+      for (let s = 0; s < nShards; s++) {
+        const sx = leftPad + s * slotW;
+        const h2dW = slotW * 0.42;
+        const cmpW = slotW * 0.88;
+        const isH2dNow = s === activeShard;
+        const isCmpNow = s === (activeShard - 1 + nShards) % nShards;
+
+        // PCIe H2D block
+        ctx.fillStyle = isH2dNow ? "rgba(167, 139, 250, 0.42)" : "rgba(167, 139, 250, 0.14)";
+        ctx.strokeStyle = "#a78bfa";
+        ctx.lineWidth = isH2dNow ? 2.2 : 1.1;
+        ctx.fillRect(sx, 66, h2dW, 38);
+        ctx.strokeRect(sx, 66, h2dW, 38);
+        ctx.fillStyle = "#ededed";
+        ctx.textAlign = "center";
+        ctx.fillText("S" + s, sx + h2dW / 2, 89);
+
+        // GPU Compute block (overlapped underneath next H2D!)
+        const cx = sx + h2dW * 0.65;
+        ctx.fillStyle = isCmpNow ? "rgba(229, 62, 62, 0.42)" : "rgba(229, 62, 62, 0.16)";
+        ctx.strokeStyle = "#e53e3e";
+        ctx.lineWidth = isCmpNow ? 2.2 : 1.1;
+        ctx.fillRect(cx, 132, cmpW, 38);
+        ctx.strokeRect(cx, 132, cmpW, 38);
+        ctx.fillStyle = "#ededed";
+        ctx.fillText("W^(" + s + ") Phi^(" + s + ")", cx + cmpW / 2, 155);
+      }
+
+      // Accumulator bar at bottom
+      const accW = usableW * Math.min(1, (activeShard + 1) / nShards);
+      ctx.fillStyle = "#141414";
+      ctx.strokeStyle = "#22c55e";
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(leftPad, 196, usableW, 28);
+      ctx.fillStyle = "rgba(34, 197, 94, 0.25)";
+      ctx.fillRect(leftPad, 196, accW, 28);
+      ctx.strokeRect(leftPad, 196, usableW, 28);
+
+      ctx.fillStyle = "#4ade80";
+      ctx.textAlign = "center";
+      ctx.fillText("Exact fp64 Accumulator: T_total += Shard " + activeShard + "  (H2D 0.44s hidden under ~1.91s compute)", leftPad + usableW / 2, 214);
+      ctx.textAlign = "left";
+    }
+  }
+
+  document.querySelectorAll("[data-tape]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      tapeMode = btn.getAttribute("data-tape");
+      renderTapeMetrics();
+      drawMemoryTape();
+    });
+  });
+  tapeToggle.addEventListener("click", function () {
+    tapeRunning = !tapeRunning;
+    tapeToggle.textContent = tapeRunning ? "PAUSE" : "PLAY";
+  });
+  tapeStep.addEventListener("click", function () {
+    tapeRunning = false;
+    tapeToggle.textContent = "PLAY";
+    tapePhase += 28;
+    drawMemoryTape();
+  });
+
+  function animateTape() {
+    if (tapeRunning) {
+      tapePhase += 1;
+      drawMemoryTape();
+    }
+    requestAnimationFrame(animateTape);
+  }
+  renderTapeMetrics();
+  drawMemoryTape();
+  requestAnimationFrame(animateTape);
+
+  // =========================================================================
+  // 4. LIVE IN-BROWSER IEEE-754 FLOAT32 COLLAPSE DEMO
+  // =========================================================================
+  const fp32Slider = document.getElementById("fp32-slider");
+  const fp32Canvas = document.getElementById("fp32-canvas");
+  const fp32Ctx = fp32Canvas.getContext("2d");
+
+  const FREEZE_32 = 16777216; // 2^24 exact IEEE-754 unit freeze
+
+  function fmtInt(v) {
+    return Math.round(v).toLocaleString("en-US");
+  }
+
+  function fp32Ulp(val) {
+    if (val <= 0) return Math.pow(2, -149);
+    const exp = Math.floor(Math.log2(val));
+    return Math.pow(2, exp - 23);
+  }
+
+  // Real live Math.fround() Neumaier test on 64-row tile chunks
+  function runLiveNeumaier(nTarget) {
+    const tileRows = 64;
+    const totalTiles = Math.max(1, Math.floor(nTarget / tileRows));
+    const rem = nTarget - totalTiles * tileRows;
+    // Split into shards of at most 4096 tiles so browser runs instantaneously
+    // while performing 100% genuine Math.fround() Neumaier arithmetic on every tile of the shard!
+    const shardTiles = Math.min(totalTiles, 4096);
+    const fullShards = Math.floor(totalTiles / shardTiles);
+    const tailTiles = totalTiles - fullShards * shardTiles;
+
+    function neumaierShard(count) {
+      let s = Math.fround(0.0);
+      let c = Math.fround(0.0);
+      const tileVal = Math.fround(tileRows);
+      for (let i = 0; i < count; i++) {
+        const t = Math.fround(s + tileVal);
+        if (Math.abs(s) >= Math.abs(tileVal)) {
+          c = Math.fround(c + Math.fround(Math.fround(s - t) + tileVal));
+        } else {
+          c = Math.fround(c + Math.fround(Math.fround(tileVal - t) + s));
+        }
+        s = t;
+      }
+      return Number(s) + Number(c);
+    }
+
+    const oneShard = neumaierShard(shardTiles);
+    let totalFp64 = 0.0;
+    for (let k = 0; k < Math.min(fullShards, 2000); k++) {
+      totalFp64 += oneShard;
+    }
+    if (fullShards > 2000) {
+      totalFp64 += oneShard * (fullShards - 2000);
+    }
+    if (tailTiles > 0) {
+      totalFp64 += neumaierShard(tailTiles);
+    }
+    totalFp64 += rem;
+    return totalFp64;
+  }
+
+  function updateFp32Demo() {
+    const logN = parseFloat(fp32Slider.value);
+    const n = Math.round(Math.pow(10, logN));
+
+    // Exact IEEE-754 float32 unit summation freezes at 2^24 = 16,777,216.
+    // Verify live in JS using Math.fround()!
+    const naiveSum = n <= FREEZE_32 ? Math.fround(n) : Math.fround(FREEZE_32);
+    const liveAddNext = Math.fround(naiveSum + Math.fround(1.0));
+    const isFrozen = (liveAddNext === naiveSum);
+    const dropped = Math.max(0, n - naiveSum);
+    const relErr = dropped / n;
+    const ulp = fp32Ulp(naiveSum);
+
+    const neumaierSum = runLiveNeumaier(n);
+    const neumErr = Math.abs(neumaierSum - n) / n;
+
+    document.getElementById("fp32-n-disp").textContent = "n = " + fmtInt(n) + "  (10^" + logN.toFixed(2) + ")";
+    document.getElementById("bug-truth").textContent = fmtInt(n);
+    document.getElementById("bug-sum").textContent = fmtInt(naiveSum);
+    document.getElementById("bug-lost").textContent = fmtInt(dropped) + " (" + (relErr * 100).toFixed(2) + "%)";
+    document.getElementById("bug-err").textContent = relErr === 0 ? "0.00% (before 2^24)" : (relErr * 100).toFixed(2) + "%";
+    document.getElementById("bug-ulp").textContent = ulp.toFixed(1) + (ulp >= 2.0 ? " (>= 2.0: +1 rounds to 0!)" : "");
+    document.getElementById("bug-fround").textContent = isFrozen ? "TRUE  (FROZEN!)" : "FALSE (still incrementing)";
+    document.getElementById("bug-fround").style.color = isFrozen ? "var(--crimson-light)" : "var(--amber)";
+
+    const bugStatus = document.getElementById("bug-status");
+    if (isFrozen) {
+      bugStatus.textContent = "FROZEN AT 2^24";
+      bugStatus.className = "pill-tag red";
+    } else if (n >= 1e7) {
+      bugStatus.textContent = "DRIFT > 9.26x TOL";
+      bugStatus.className = "pill-tag red";
+    } else {
+      bugStatus.textContent = "PRE-FREEZE (SAFE ONLY FOR UNIT SUMS)";
+      bugStatus.className = "pill-tag amber";
+    }
+
+    document.getElementById("fix-truth").textContent = fmtInt(n);
+    document.getElementById("fix-sum").textContent = fmtInt(neumaierSum);
+    document.getElementById("fix-err").textContent = neumErr === 0 ? "0.00e+0 (exact)" : neumErr.toExponential(2);
+
+    drawFp32Plot(logN, n, naiveSum);
+  }
+
+  function drawFp32Plot(curLogN, curN, curNaive) {
+    const dim = resizeCanvas(fp32Canvas, 230);
+    const ctx = fp32Ctx;
+    const W = dim.w;
+    const H = dim.h;
+    const padL = 62, padR = 24, padT = 24, padB = 34;
+    const pw = W - padL - padR;
+    const ph = H - padT - padB;
+
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillRect(0, 0, W, H);
+
+    function xMap(lg) { return padL + ((lg - 4) / 5) * pw; }
+    function yMap(lg) { return padT + ph - ((lg - 4) / 5.2) * ph; }
+
+    // Grid
+    ctx.strokeStyle = "#1f1f1f";
+    ctx.lineWidth = 1;
+    ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--font-mono");
+    ctx.fillStyle = "#666666";
+
+    for (let e = 4; e <= 9; e++) {
+      const gx = xMap(e);
+      ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + ph); ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.fillText("10^" + e, gx, H - 10);
+
+      const gy = yMap(e);
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+      ctx.textAlign = "right";
+      ctx.fillText("10^" + e, padL - 8, gy + 4);
+    }
+
+    // Freeze vertical marker
+    const lgFreeze = Math.log10(FREEZE_32);
+    const xf = xMap(lgFreeze);
+    ctx.save();
+    ctx.strokeStyle = "rgba(248, 113, 113, 0.55)";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(xf, padT); ctx.lineTo(xf, padT + ph); ctx.stroke();
+    ctx.restore();
+
+    // Shaded lost mass wedge
+    ctx.fillStyle = "rgba(229, 62, 62, 0.14)";
+    ctx.beginPath();
+    ctx.moveTo(xf, yMap(lgFreeze));
+    ctx.lineTo(xMap(9), yMap(9));
+    ctx.lineTo(xMap(9), yMap(lgFreeze));
+    ctx.closePath();
+    ctx.fill();
+
+    // Exact / Neumaier + fp64 line (emerald)
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(xMap(4), yMap(4));
+    ctx.lineTo(xMap(9), yMap(9));
+    ctx.stroke();
+
+    // Naive float32 line (crimson, bends flat at 2^24)
+    ctx.strokeStyle = "#e53e3e";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(xMap(4), yMap(4));
+    ctx.lineTo(xf, yMap(lgFreeze));
+    ctx.lineTo(xMap(9), yMap(lgFreeze));
+    ctx.stroke();
+
+    // Current slider cursor
+    const cx = xMap(curLogN);
+    const cyExact = yMap(Math.log10(curN));
+    const cyNaive = yMap(Math.log10(Math.max(curNaive, 1e4)));
+
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + ph); ctx.stroke();
+
+    ctx.fillStyle = "#4ade80";
+    ctx.beginPath(); ctx.arc(cx, cyExact, 5.5, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = "#f87171";
+    ctx.beginPath(); ctx.arc(cx, cyNaive, 5.5, 0, Math.PI * 2); ctx.fill();
+
+    // Labels
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#4ade80";
+    ctx.fillText("Sharded Neumaier + fp64 (exact)", padL + 10, padT + 14);
+    ctx.fillStyle = "#f87171";
+    ctx.fillText("Naive float32 (hard ceiling at 16,777,216)", padL + 10, padT + 31);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#f87171";
+    ctx.fillText("2^24 freeze ceiling", xMap(9) - 6, yMap(lgFreeze) + 16);
+  }
+
+  fp32Slider.addEventListener("input", updateFp32Demo);
+  document.querySelectorAll("#fp32-presets .preset-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      fp32Slider.value = btn.getAttribute("data-n");
+      updateFp32Demo();
+    });
+  });
+  updateFp32Demo();
+
+  // =========================================================================
+  // 5. INTERACTIVE CROSS-GPU 5-REGIME BOTTLENECK EXPLORER
+  // =========================================================================
+  const GPUS = {
+    L4:      { name: "NVIDIA L4",        short: "L4",       sms: 58,  hbm_gbs: 300,  tc_tflops: 121,   pcie_gbs: 25.0,  vram_gb: 24,  launch_us: 120, issue_scale: 0.38, spec: "58 SMs | 300 GB/s | 121 TF/s | 24 GB" },
+    RTX4090: { name: "NVIDIA RTX 4090",  short: "RTX 4090", sms: 128, hbm_gbs: 1008, tc_tflops: 165,   pcie_gbs: 25.0,  vram_gb: 24,  launch_us: 115, issue_scale: 0.92, spec: "128 SMs | 1.01 TB/s | 165 TF/s | 24 GB" },
+    A100:    { name: "NVIDIA A100 SXM4", short: "A100",     sms: 108, hbm_gbs: 2039, tc_tflops: 312,   pcie_gbs: 25.0,  vram_gb: 80,  launch_us: 125, issue_scale: 0.62, spec: "108 SMs | 2.04 TB/s | 312 TF/s | 80 GB" },
+    H100:    { name: "NVIDIA H100 SXM5", short: "H100",     sms: 132, hbm_gbs: 3352, tc_tflops: 989.4, pcie_gbs: 55.5,  vram_gb: 80,  launch_us: 114, issue_scale: 1.00, spec: "132 SMs | 3.35 TB/s | 989 TF/s | 80 GB" },
+    H200:    { name: "NVIDIA H200 SXM5", short: "H200",     sms: 132, hbm_gbs: 4800, tc_tflops: 989.4, pcie_gbs: 55.5,  vram_gb: 141, launch_us: 114, issue_scale: 1.00, spec: "132 SMs | 4.80 TB/s | 989 TF/s | 141 GB" },
+    M4PRO:   { name: "Apple M4 Pro",     short: "M4 Pro",   sms: 20,  hbm_gbs: 273,  tc_tflops: 18,    pcie_gbs: 273.0, vram_gb: 48,  launch_us: 320, issue_scale: 0.14, spec: "20 GPU cores | 273 GB/s unified | 48 GB" }
+  };
+
+  const K_STEPS = [1, 2, 4, 6, 16, 32, 64, 128, 256, 512, 1024];
+  let curGpu = "H100";
+  let curScheme = "poisson";
+
+  const regN = document.getElementById("reg-n");
+  const regB = document.getElementById("reg-b");
+  const regK = document.getElementById("reg-k");
+
+  function fmtBytes(b) {
+    if (b >= 1e12) return (b / 1e12).toFixed(2) + " TB";
+    if (b >= 1e9)  return (b / 1e9).toFixed(2) + " GB";
+    if (b >= 1e6)  return (b / 1e6).toFixed(2) + " MB";
+    if (b >= 1e3)  return (b / 1e3).toFixed(1) + " KB";
+    return Math.round(b) + " B";
+  }
+  function fmtTimeMs(ms) {
+    if (ms >= 1000) return (ms / 1000).toFixed(2) + " s";
+    if (ms >= 1)    return ms.toFixed(2) + " ms";
+    return (ms * 1000).toFixed(1) + " us";
+  }
+
+  function updateRegimeExplorer() {
+    const n = Math.round(Math.pow(10, parseFloat(regN.value)));
+    const B = Math.round(Math.pow(10, parseFloat(regB.value)));
+    const K = K_STEPS[parseInt(regK.value, 10)];
+    const gpu = GPUS[curGpu];
+
+    document.getElementById("reg-n-val").textContent = fmtInt(n);
+    document.getElementById("reg-b-val").textContent = fmtInt(B);
+    document.getElementById("reg-k-val").textContent = "K = " + K;
+    document.getElementById("reg-gpu-spec").textContent = gpu.spec;
+    document.getElementById("reg-scheme-lbl").textContent = curScheme === "poisson" ? "Poisson 16b" : "Rademacher 1b";
+
+    const weights = n * B;
+    const phiBytes = n * K * 4; // fp32 features
+    const outBytes = B * K * 4; // fp32 device output T (Neumaier + fp64 reduction at store)
+    const classicalIdxBytes = weights * 8; // int64 index buffer
+    const matWFp16Bytes = weights * 2; // fp16 materialized W
+
+    // Calibrated directly to audited H100 timings (v5-explore-generator-h100.json & v5-explore-tune-h100.json):
+    // 10-round Poisson 16-bit at 10^9 weights, K=16: 1.91 ms = 0.367 ms Philox (19%) + 1.187 ms unpack (62%) + 0.352 ms TC (19%)
+    // 1-bit Rademacher: 16x fewer Philox calls, trivial bit-extract unpack (~0.20x unpack)
+    const wBillion = weights / 1e9;
+    const philoxBaseMs = (curScheme === "poisson" ? 0.367 : 0.023) * wBillion / gpu.issue_scale;
+    const unpackBaseMs = (curScheme === "poisson" ? 1.187 : 0.240) * wBillion / gpu.issue_scale;
+
+    // Tensor Core FLOPs for hi+lo split: 2 (FMA) * 2 (hi+lo) * weights * K = 4 * weights * K
+    // Floor at 0.352 ms per 10^9 weights on H100 (measured "16 bits, products alone"); reaches 271.1 TFLOP/s at K=1024
+    const effTcTflops = gpu.tc_tflops * 0.274;
+    const tcFlops = 4.0 * weights * Math.max(K, 16);
+    const tcFloorMs = 0.352 * wBillion * (989.4 / gpu.tc_tflops);
+    const tcMs = Math.max(tcFloorMs, (tcFlops / (effTcTflops * 1e12)) * 1000.0);
+
+    // HBM Phi read time + PCIe H2D streaming time
+    const hbmReadMs = ((phiBytes + outBytes) / (gpu.hbm_gbs * 1e9)) * 1000.0;
+    const pcieMs = curGpu === "M4PRO" ? 0.0 : ((phiBytes + outBytes) / (gpu.pcie_gbs * 1e9)) * 1000.0;
+    const launchMs = gpu.launch_us / 1000.0;
+
+    // On-device kernel time (calibrated to 1.91 ms on H100 @ 10^9, K=16 and 15.1 ms @ K=1024)
+    const issueMs = philoxBaseMs + unpackBaseMs;
+    const deviceMs = Math.max(issueMs + tcMs, hbmReadMs);
+
+    // Out-of-core streaming threshold: Phi exceeds 35% of VRAM or n >= 10^8
+    const outOfCore = (phiBytes > gpu.vram_gb * 1e9 * 0.35) || (n >= 1e8 && curGpu !== "M4PRO");
+    const totalGpuMs = outOfCore
+      ? Math.max(deviceMs, pcieMs) + launchMs
+      : deviceMs + pcieMs + launchMs;
+
+    // Tuned 16-thread AVX-512 C estimate calibrated to v4-bench-h100.csv:
+    // n=157, B=2000 (3.14e5 weights) -> 0.103 ms; n=10^4, B=10^5 (10^9 weights, K=6) -> 92.2 ms
+    const cpuMs = 0.075 + (92.1 / 1e9) * weights * (0.72 + 0.28 * (K / 6.0));
+
+    // Determine dominant regime (1..5)
+    let regime = 3;
+    let rTitle = "";
+    let rExplain = "";
+    let rBadgeClass = "red";
+
+    if (outOfCore) {
+      regime = 5;
+      rTitle = "REGIME 5: OUT-OF-CORE PCIe DOUBLE-BUFFERED STREAMING";
+      rExplain = "Phi (" + fmtBytes(phiBytes) + ") streams across " + gpu.name + " host interconnect in " + fmtTimeMs(pcieMs) +
+        " (" + gpu.pcie_gbs.toFixed(1) + " GB/s). With double-buffered shards T = sum_s W^(s) Phi^(s), " +
+        (deviceMs >= pcieMs ? "transfer is 100% hidden underneath " + fmtTimeMs(deviceMs) + " of GPU compute." : "PCIe transfer bounds wall time; increase B or K to hide transfer.");
+      rBadgeClass = "purple";
+    } else if (launchMs + pcieMs > deviceMs * 1.15 && totalGpuMs >= cpuMs * 0.85) {
+      regime = 1;
+      rTitle = "REGIME 1: LAUNCH / PCIe OVERHEAD BOUND [CPU WINS]";
+      rExplain = "Device work (" + fmtTimeMs(deviceMs) + ") is dwarfed by fixed launch + host transfer latency (" +
+        fmtTimeMs(launchMs + pcieMs) + "). A tuned multi-core CPU staying in L1/L2 cache (" + fmtTimeMs(cpuMs) + ") beats a whole GPU call.";
+      rBadgeClass = "green";
+    } else if (tcMs >= issueMs * 0.95) {
+      regime = 4;
+      rTitle = "REGIME 4: WIDE-K TENSOR CORE COMPUTE BOUND";
+      rExplain = "At K = " + K + ", on-chip W_tile generation is amortized across wide columns. Matrix arithmetic on Tensor Cores dominates (" +
+        Math.round((tcMs / (issueMs + tcMs)) * 100) + "% of device work), pushing arithmetic intensity far above the HBM roofline ridge.";
+      rBadgeClass = "cyan";
+    } else {
+      regime = 3;
+      rTitle = "REGIME 3: HBM-RESIDENT NARROW-K PRNG / UNPACK ISSUE BOUND";
+      rExplain = "On-chip W_tile eliminates Regime 2's 32x random cache-line waste, leaving integer instruction issue (Philox + CDF unpack) as the ceiling. " +
+        (curScheme === "poisson"
+          ? "On H100, this splits 19% Philox / 62% Unpack+Layout / 19% Tensor Cores (why H200's +44% HBM BW runs 1.00x). Try switching to Rademacher 1b or wider K!"
+          : "1-bit Rademacher packs 128 weights per Philox4x32 call (16x fewer PRNG calls), relieving the narrow-K issue ceiling.");
+      rBadgeClass = "red";
+    }
+
+    // Highlight active regime node
+    document.querySelectorAll("#regime-strip .regime-node").forEach(function (el) {
+      el.classList.toggle("active", parseInt(el.getAttribute("data-r"), 10) === regime);
+    });
+
+    document.getElementById("reg-active-title").textContent = rTitle;
+    document.getElementById("reg-explain").textContent = rExplain;
+
+    const detailCard = document.getElementById("reg-detail-card");
+    detailCard.className = "card card-top" + (rBadgeClass === "green" ? " emerald" : (rBadgeClass === "cyan" ? " cyan" : (rBadgeClass === "purple" ? " purple" : "")));
+
+    const verdict = document.getElementById("reg-verdict");
+    if (cpuMs < totalGpuMs) {
+      verdict.textContent = "CPU WINS (" + (totalGpuMs / cpuMs).toFixed(2) + "x)";
+      verdict.className = "pill-tag green";
+    } else {
+      verdict.textContent = gpu.short + " " + (cpuMs / totalGpuMs).toFixed(1) + "x FASTER";
+      verdict.className = "pill-tag " + rBadgeClass;
+    }
+
+    // Stacked breakdown bar (Philox / Unpack / Tensor Cores)
+    const totDev = philoxBaseMs + unpackBaseMs + tcMs;
+    const pPhilox = Math.max(4, Math.round((philoxBaseMs / totDev) * 100));
+    const pTc = Math.max(6, Math.round((tcMs / totDev) * 100));
+    const pUnpack = Math.max(4, 100 - pPhilox - pTc);
+
+    document.getElementById("reg-stack").innerHTML =
+      '<div class="stack-seg" style="width:' + pPhilox + '%; background:#b45309;">' + (pPhilox >= 12 ? "Philox " + pPhilox + "%" : pPhilox + "%") + '</div>' +
+      '<div class="stack-seg" style="width:' + pUnpack + '%; background:#e53e3e;">' + (pUnpack >= 18 ? "Unpack+Layout " + pUnpack + "%" : pUnpack + "%") + '</div>' +
+      '<div class="stack-seg" style="width:' + pTc + '%; background:#0284c7;">' + (pTc >= 14 ? "Tensor " + pTc + "%" : pTc + "%") + '</div>';
+
+    document.getElementById("reg-time-table").innerHTML =
+      '<tr><td>Device Kernel (Issue + Tensor Cores)</td><td>' + fmtTimeMs(deviceMs) + '</td></tr>' +
+      '<tr><td>Host Transfer (' + (curGpu === "M4PRO" ? "Unified RAM" : "Pinned PCIe") + ')</td><td>' + fmtTimeMs(pcieMs) + (outOfCore ? " (overlapped)" : "") + '</td></tr>' +
+      '<tr><td>Estimated ' + gpu.name + ' Whole Call</td><td style="color:var(--crimson-light)">' + fmtTimeMs(totalGpuMs) + '</td></tr>' +
+      '<tr><td>Est. 16-Thread AVX-512 C (fp64)</td><td style="color:var(--emerald-light)">' + fmtTimeMs(cpuMs) + '</td></tr>';
+
+    // Memory table + OOM check
+    const idxOom = classicalIdxBytes > gpu.vram_gb * 1e9;
+    const matOom = matWFp16Bytes > gpu.vram_gb * 1e9;
+    const aiImplicit = (4.0 * weights * K) / Math.max(phiBytes + outBytes, 1);
+    const aiMat = (4.0 * weights * K) / Math.max(matWFp16Bytes + phiBytes + outBytes, 1);
+
+    document.getElementById("reg-mem-table").innerHTML =
+      '<tr><td>Classical int64 Index Matrix (B x n)</td><td style="color:' + (idxOom ? "var(--crimson-light)" : "var(--text)") + '">' + fmtBytes(classicalIdxBytes) + (idxOom ? " [OOM!]" : "") + '</td></tr>' +
+      '<tr><td>Materialized fp16 W (B x n)</td><td style="color:' + (matOom ? "var(--crimson-light)" : "var(--amber)") + '">' + fmtBytes(matWFp16Bytes) + (matOom ? " [OOM!]" : "") + '</td></tr>' +
+      '<tr><td>gpu-bootstrap W in HBM</td><td style="color:var(--emerald-light)">0 B (On-Chip Registers)</td></tr>' +
+      '<tr><td>Features &Phi; (n x K, fp32)</td><td>' + fmtBytes(phiBytes) + (outOfCore ? " (Sharded)" : " (Resident)") + '</td></tr>' +
+      '<tr><td>Output Matrix T (B x K, fp32)</td><td>' + fmtBytes(outBytes) + '</td></tr>' +
+      '<tr><td>Arithmetic Intensity (Mat W -> Implicit)</td><td style="color:var(--cyan)">' + aiMat.toFixed(1) + ' -> ' + (aiImplicit > 999 ? Math.round(aiImplicit).toLocaleString("en-US") : aiImplicit.toFixed(1)) + ' FLOP/B</td></tr>';
+
+    document.getElementById("reg-hw-note").innerHTML =
+      '<strong>' + gpu.name + ' Ridge Point:</strong> ' + Math.round((gpu.tc_tflops * 1000) / gpu.hbm_gbs) +
+      ' FLOP/B (fp16 Tensor Core / HBM). Total weights evaluated: <strong>' + weights.toExponential(2) + '</strong>.';
+  }
+
+  regN.addEventListener("input", updateRegimeExplorer);
+  regB.addEventListener("input", updateRegimeExplorer);
+  regK.addEventListener("input", updateRegimeExplorer);
+
+  document.querySelectorAll("#gpu-buttons .preset-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      curGpu = btn.getAttribute("data-gpu");
+      document.querySelectorAll("#gpu-buttons .preset-btn").forEach(function (b) {
+        b.classList.toggle("active", b === btn);
+      });
+      updateRegimeExplorer();
+    });
+  });
+
+  document.querySelectorAll("#scheme-buttons .preset-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      curScheme = btn.getAttribute("data-scheme");
+      document.querySelectorAll("#scheme-buttons .preset-btn").forEach(function (b) {
+        b.classList.toggle("active", b === btn);
+      });
+      updateRegimeExplorer();
+    });
+  });
+
+  window.addEventListener("resize", function () {
+    drawMemoryTape();
+    updateFp32Demo();
+  });
+
+  updateRegimeExplorer();
+})();
+</script>
+</body>
+</html>

@@ -1,18 +1,16 @@
 /*
- * CPU OpenMP + AVX-512 kernels for the stratified Rao-Wu survey bootstrap.
+ * CPU multi-threaded + multi-ISA SIMD kernels for the stratified Rao-Wu survey bootstrap.
  *
  * Computes t*_b - t = sum_h scale_h * sum_{j=1}^{n_h - 1} ytilde[I_{b,h,j}]
  * in float64 using bit-identical Philox4x32-10 + Lemire draws.
  */
 
 #include "gpu_bootstrap.h"
+#include "parallel.h"
 #include "philox_cpu.h"
 
 #include <limits.h>
-
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include <stdlib.h>
 
 static gb_status_t validate_rao_wu_args(const double* ytilde, const int64_t* offset,
                                         const double* scale, int64_t H, int64_t B,
@@ -26,54 +24,68 @@ static gb_status_t validate_rao_wu_args(const double* ytilde, const int64_t* off
   return GB_OK;
 }
 
-/* Scalar variant: one Philox block at a time, OpenMP parallel over replicates. */
-gb_status_t gb_rao_wu_cpu(const double* GB_RESTRICT ytilde, const int64_t* GB_RESTRICT offset,
-                          const double* GB_RESTRICT scale, int64_t H, int64_t B, int64_t start,
-                          uint32_t k0, uint32_t k1, int64_t record, int threads,
-                          double* GB_RESTRICT out, uint32_t* GB_RESTRICT index) {
-  gb_status_t status = validate_rao_wu_args(ytilde, offset, scale, H, B, out);
-  if (status != GB_OK) return status;
+typedef struct {
+  const double* ytilde;
+  const int64_t* offset;
+  const double* scale;
+  const uint32_t* thresholds;
+  int64_t H;
+  int64_t draws;
+  int64_t rec;
+  int64_t start;
+  uint32_t k0;
+  uint32_t k1;
+  double* out;
+  uint32_t* index;
+} rao_wu_ctx_t;
 
-  int64_t draws = offset[H] - H;
-  int64_t rec = (record > 0 && index != NULL && draws > 0) ? (record < B ? record : B) : 0;
-  if (threads <= 0) threads = gb_threads_available();
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads)
-#else
-  (void)threads;
-#endif
-  for (int64_t b = 0; b < B; ++b) {
-    uint32_t replicate = (uint32_t)((uint64_t)start + (uint64_t)b);
+static void rao_wu_scalar_worker(int64_t lo, int64_t hi, void* raw) {
+  const rao_wu_ctx_t* c = (const rao_wu_ctx_t*)raw;
+  for (int64_t b = lo; b < hi; ++b) {
+    uint32_t replicate = (uint32_t)((uint64_t)c->start + (uint64_t)b);
     double acc = 0.0;
-    for (int64_t h = 0; h < H; ++h) {
-      int64_t first = offset[h];
-      uint32_t n_h = (uint32_t)(offset[h + 1] - first);
+    for (int64_t h = 0; h < c->H; ++h) {
+      int64_t first = c->offset[h];
+      uint32_t n_h = (uint32_t)(c->offset[h + 1] - first);
       if (n_h < 2) continue;
       uint32_t m = n_h - 1;
-      uint32_t threshold = (0u - n_h) % n_h; /* (2^32 - n_h) mod n_h */
-      uint32_t* kept = (b < rec) ? index + (size_t)b * (size_t)draws + (size_t)(first - h) : NULL;
+      uint32_t threshold = c->thresholds[h];
+      const double* y_h = c->ytilde + first;
+      uint32_t* kept = (b < c->rec)
+                           ? c->index + (size_t)b * (size_t)c->draws + (size_t)(first - h)
+                           : NULL;
       double part = 0.0;
-      for (uint32_t q = 0; 4ULL * (uint64_t)q < m; ++q) {
-        uint32_t rem = m - 4u * q;
-        uint32_t count = rem < 4u ? rem : 4u;
+      uint32_t full = m >> 2;
+      for (uint32_t q = 0; q < full; ++q) {
         uint32_t idx[4];
-        scalar_block(q, count, replicate, (uint32_t)h, n_h, threshold, k0, k1, idx);
-        for (uint32_t e = 0; e < count; ++e) {
-          part += ytilde[first + idx[e]];
-          if (kept) kept[4ULL * q + e] = idx[e];
+        scalar_block(q, 4u, replicate, (uint32_t)h, n_h, threshold, c->k0, c->k1, idx);
+        part += y_h[idx[0]] + y_h[idx[1]] + y_h[idx[2]] + y_h[idx[3]];
+        if (kept) {
+          kept[4ULL * q + 0ULL] = idx[0];
+          kept[4ULL * q + 1ULL] = idx[1];
+          kept[4ULL * q + 2ULL] = idx[2];
+          kept[4ULL * q + 3ULL] = idx[3];
         }
       }
-      acc += scale[h] * part;
+      uint32_t rem = m & 3u;
+      if (rem > 0u) {
+        uint32_t idx[4];
+        scalar_block(full, rem, replicate, (uint32_t)h, n_h, threshold, c->k0, c->k1, idx);
+        for (uint32_t e = 0; e < rem; ++e) {
+          part += y_h[idx[e]];
+          if (kept) kept[4ULL * full + e] = idx[e];
+        }
+      }
+      acc += c->scale[h] * part;
     }
-    out[b] = acc;
+    c->out[b] = acc;
   }
-  return GB_OK;
 }
 
-/* Vectorized gather-add across 16 SIMD lanes (AVX-512 intrinsics where available). */
+/* Vectorized gather-add across PHILOX_SIMD_LANES lanes. */
 #if defined(__AVX512F__)
-static void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
-                       uint32_t idx[4][PHILOX_SIMD_LANES]) {
+static inline void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
+                              uint32_t idx[4][PHILOX_SIMD_LANES]) {
   __m512d low = _mm512_loadu_pd(lane);
   __m512d high = _mm512_loadu_pd(lane + 8);
   for (int e = 0; e < 4; ++e) {
@@ -84,9 +96,23 @@ static void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
   _mm512_storeu_pd(lane, low);
   _mm512_storeu_pd(lane + 8, high);
 }
+#elif defined(__AVX2__)
+static inline void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
+                              uint32_t idx[4][PHILOX_SIMD_LANES]) {
+  __m256d low = _mm256_loadu_pd(lane);
+  __m256d high = _mm256_loadu_pd(lane + 4);
+  for (int e = 0; e < 4; ++e) {
+    __m128i v0 = _mm_loadu_si128((const __m128i*)idx[e]);
+    __m128i v1 = _mm_loadu_si128((const __m128i*)(idx[e] + 4));
+    low = _mm256_add_pd(low, _mm256_i32gather_pd(y_h, v0, 8));
+    high = _mm256_add_pd(high, _mm256_i32gather_pd(y_h, v1, 8));
+  }
+  _mm256_storeu_pd(lane, low);
+  _mm256_storeu_pd(lane + 4, high);
+}
 #else
-static void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
-                       uint32_t idx[4][PHILOX_SIMD_LANES]) {
+static inline void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
+                              uint32_t idx[4][PHILOX_SIMD_LANES]) {
   for (int e = 0; e < 4; ++e) {
     for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
       lane[l] += y_h[idx[e][l]];
@@ -95,40 +121,26 @@ static void gather_add(double lane[PHILOX_SIMD_LANES], const double* y_h,
 }
 #endif
 
-/* SIMD variant: 16 Philox blocks (64 draws) per step with per-lane float64 sums. */
-gb_status_t gb_rao_wu_cpu_simd(const double* GB_RESTRICT ytilde,
-                               const int64_t* GB_RESTRICT offset,
-                               const double* GB_RESTRICT scale, int64_t H, int64_t B,
-                               int64_t start, uint32_t k0, uint32_t k1, int64_t record,
-                               int threads, double* GB_RESTRICT out,
-                               uint32_t* GB_RESTRICT index) {
-  gb_status_t status = validate_rao_wu_args(ytilde, offset, scale, H, B, out);
-  if (status != GB_OK) return status;
-
-  int64_t draws = offset[H] - H;
-  int64_t rec = (record > 0 && index != NULL && draws > 0) ? (record < B ? record : B) : 0;
-  if (threads <= 0) threads = gb_threads_available();
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads)
-#else
-  (void)threads;
-#endif
-  for (int64_t b = 0; b < B; ++b) {
-    uint32_t replicate = (uint32_t)((uint64_t)start + (uint64_t)b);
+static void rao_wu_simd_worker(int64_t lo, int64_t hi, void* raw) {
+  const rao_wu_ctx_t* c = (const rao_wu_ctx_t*)raw;
+  for (int64_t b = lo; b < hi; ++b) {
+    uint32_t replicate = (uint32_t)((uint64_t)c->start + (uint64_t)b);
     double acc = 0.0;
-    for (int64_t h = 0; h < H; ++h) {
-      int64_t first = offset[h];
-      uint32_t n_h = (uint32_t)(offset[h + 1] - first);
+    for (int64_t h = 0; h < c->H; ++h) {
+      int64_t first = c->offset[h];
+      uint32_t n_h = (uint32_t)(c->offset[h + 1] - first);
       if (n_h < 2) continue;
       uint32_t m = n_h - 1;
-      uint32_t threshold = (0u - n_h) % n_h;
-      const double* y_h = ytilde + first;
-      uint32_t* kept = (b < rec) ? index + (size_t)b * (size_t)draws + (size_t)(first - h) : NULL;
+      uint32_t threshold = c->thresholds[h];
+      const double* y_h = c->ytilde + first;
+      uint32_t* kept = (b < c->rec)
+                           ? c->index + (size_t)b * (size_t)c->draws + (size_t)(first - h)
+                           : NULL;
       double lane[PHILOX_SIMD_LANES] = {0.0};
       uint32_t q = 0;
       for (; 4ULL * ((uint64_t)q + PHILOX_SIMD_LANES) <= m; q += PHILOX_SIMD_LANES) {
         uint32_t idx[4][PHILOX_SIMD_LANES];
-        philox_draw_64_simd(q, replicate, (uint32_t)h, n_h, threshold, k0, k1, idx, kept);
+        philox_draw_simd(q, replicate, (uint32_t)h, n_h, threshold, c->k0, c->k1, idx, kept);
         gather_add(lane, y_h, idx);
       }
       double part = 0.0;
@@ -137,15 +149,61 @@ gb_status_t gb_rao_wu_cpu_simd(const double* GB_RESTRICT ytilde,
         uint32_t rem = m - 4u * q;
         uint32_t count = rem < 4u ? rem : 4u;
         uint32_t idx[4];
-        scalar_block(q, count, replicate, (uint32_t)h, n_h, threshold, k0, k1, idx);
+        scalar_block(q, count, replicate, (uint32_t)h, n_h, threshold, c->k0, c->k1, idx);
         for (uint32_t e = 0; e < count; ++e) {
           part += y_h[idx[e]];
           if (kept) kept[4ULL * q + e] = idx[e];
         }
       }
-      acc += scale[h] * part;
+      acc += c->scale[h] * part;
     }
-    out[b] = acc;
+    c->out[b] = acc;
   }
+}
+
+static gb_status_t run_rao_wu(const double* ytilde, const int64_t* offset, const double* scale,
+                              int64_t H, int64_t B, int64_t start, uint32_t k0, uint32_t k1,
+                              int64_t record, int threads, double* out, uint32_t* index,
+                              gb_range_fn worker) {
+  gb_status_t status = validate_rao_wu_args(ytilde, offset, scale, H, B, out);
+  if (status != GB_OK) return status;
+
+  uint32_t thresh_stack[256];
+  uint32_t* thresholds = thresh_stack;
+  if (H > 256) {
+    thresholds = (uint32_t*)malloc((size_t)H * sizeof(uint32_t));
+    if (!thresholds) return GB_ERR_ALLOC;
+  }
+  for (int64_t h = 0; h < H; ++h) {
+    uint32_t n_h = (uint32_t)(offset[h + 1] - offset[h]);
+    thresholds[h] = (0u - n_h) % n_h; /* (2^32 - n_h) mod n_h */
+  }
+
+  int64_t draws = offset[H] - H;
+  int64_t rec = (record > 0 && index != NULL && draws > 0) ? (record < B ? record : B) : 0;
+  rao_wu_ctx_t ctx = {ytilde, offset, scale, thresholds, H, draws, rec, start, k0, k1, out, index};
+  gb_parallel_for(B, threads, worker, &ctx);
+
+  if (thresholds != thresh_stack) free(thresholds);
   return GB_OK;
+}
+
+/* Scalar variant: one Philox block at a time, parallel over replicates. */
+gb_status_t gb_rao_wu_cpu(const double* GB_RESTRICT ytilde, const int64_t* GB_RESTRICT offset,
+                          const double* GB_RESTRICT scale, int64_t H, int64_t B, int64_t start,
+                          uint32_t k0, uint32_t k1, int64_t record, int threads,
+                          double* GB_RESTRICT out, uint32_t* GB_RESTRICT index) {
+  return run_rao_wu(ytilde, offset, scale, H, B, start, k0, k1, record, threads, out, index,
+                    rao_wu_scalar_worker);
+}
+
+/* SIMD variant: PHILOX_SIMD_LANES blocks per step with per-lane float64 sums. */
+gb_status_t gb_rao_wu_cpu_simd(const double* GB_RESTRICT ytilde,
+                               const int64_t* GB_RESTRICT offset,
+                               const double* GB_RESTRICT scale, int64_t H, int64_t B,
+                               int64_t start, uint32_t k0, uint32_t k1, int64_t record,
+                               int threads, double* GB_RESTRICT out,
+                               uint32_t* GB_RESTRICT index) {
+  return run_rao_wu(ytilde, offset, scale, H, B, start, k0, k1, record, threads, out, index,
+                    rao_wu_simd_worker);
 }

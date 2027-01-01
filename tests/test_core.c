@@ -7,11 +7,13 @@
  *   3. Stratified Rao-Wu CPU scalar vs SIMD bit-identical draws & HT variance law
  *   4. i.i.d. moments CPU scalar vs SIMD across C in {1, 2} and tail/rejection sizes
  *   5. Matrix-free implicit GEMM T = W Phi (Poisson 16/32-bit, Rademacher 1-bit,
- *      dynamic fp16 scaling, 2D Philox counter > 2^31, Neumaier compensation)
- *   6. CASI kidney dataset correlation, O(n) jackknife, and BCa/percentile/std CIs
+ *      dynamic fp16 scaling, 2D Philox counter > 2^31, Neumaier compensation,
+ *      and col0 sharded streaming invariance)
+ *   6. CASI kidney dataset correlation, O(n) jackknife, and O(B) Quickselect BCa CIs
  *   7. Defensive edge cases: zero variance, BCa poles/NaN, rounding-mode independence,
  *      fp64 + fp16-split, singleton strata, and invalid argument rejection
- *   8. Native Apple Silicon Metal GPU execution vs C CPU reference (on macOS)
+ *   8. Native Apple Silicon Metal GPU parity: Rao-Wu + resident handle +
+ *      simdgroup_matrix implicit GEMM (Poisson16/32, Rademacher, col0 shards, Neumaier)
  */
 
 #include "gpu_bootstrap.h"
@@ -62,7 +64,6 @@ static double rand_uniform(uint64_t* state) {
   return (double)(splitmix64(state) >> 11) * 0x1.0p-53;
 }
 
-/* 1. Random123 known-answer Philox4x32-10 test vectors. */
 static int test_philox_random123_vectors(void) {
   const uint32_t counters[3][4] = {
       {0u, 0u, 0u, 0u},
@@ -90,7 +91,6 @@ static int test_philox_random123_vectors(void) {
   return 0;
 }
 
-/* 2. Lemire exact uniformity (8-bit proof) and rejection retry at n_h = 300,001. */
 static int test_lemire_uniformity_and_retry(void) {
   int counts[6] = {0};
   int n8 = 6;
@@ -135,7 +135,6 @@ static int test_lemire_uniformity_and_retry(void) {
   return 0;
 }
 
-/* 3. Stratified Rao-Wu CPU scalar vs SIMD parity, batch invariance, and HT variance. */
 static int test_rao_wu_cpu_and_ht_variance(void) {
   const int64_t H = 4;
   const int64_t n_h[4] = {7, 40, 2, 513};
@@ -231,7 +230,6 @@ static int test_rao_wu_cpu_and_ht_variance(void) {
   return 0;
 }
 
-/* 4. i.i.d. moments scalar vs SIMD across C in {1, 2} and edge sizes. */
 static int test_iid_moments_scalar_vs_simd(void) {
   const int64_t cases[6][3] = {
       {157, 3, 24},
@@ -257,7 +255,6 @@ static int test_iid_moments_scalar_vs_simd(void) {
 
       for (int64_t i = 0; i < R * n * C; ++i) F[i] = (float)(2.0 * rand_uniform(&st) - 1.0);
 
-      /* Pass record = B + 10 to verify record > B clamping does not OOB with R > 1. */
       CHECK(gb_iid_moments_cpu(F, R, n, C, B, 5, k0, k1, B + 10, 2, out_sc, idx_sc) == GB_OK,
             "gb_iid_moments_cpu failed");
       CHECK(gb_iid_moments_cpu_simd(F, R, n, C, B, 5, k0, k1, B + 10, 2, out_si, idx_si) == GB_OK,
@@ -284,15 +281,15 @@ static int test_iid_moments_scalar_vs_simd(void) {
   return 0;
 }
 
-/* 5. Matrix-free implicit GEMM T = W Phi: scaling, 2D counter, Neumaier, distributions. */
-static int test_implicit_gemm_properties(void) {
-  int64_t n = 256, k = 4, B = 64;
+static int test_implicit_gemm_properties_and_sharding(void) {
+  int64_t n = 384, k = 4, B = 64;
   double scales[4] = {1e12, 1e-12, 1e5, 0.0};
   double* Phi = (double*)malloc((size_t)(n * k) * sizeof(double));
   double* T_ref = (double*)malloc((size_t)(B * k) * sizeof(double));
   double* T_sim = (double*)malloc((size_t)(B * k) * sizeof(double));
   double* T_fp64_split = (double*)malloc((size_t)(B * k) * sizeof(double));
-  CHECK(Phi && T_ref && T_sim && T_fp64_split, "malloc failed");
+  double* T_sharded = (double*)malloc((size_t)(B * k) * sizeof(double));
+  CHECK(Phi && T_ref && T_sim && T_fp64_split && T_sharded, "malloc failed");
 
   uint64_t st = 1234;
   for (int64_t i = 0; i < n; ++i) {
@@ -305,11 +302,41 @@ static int test_implicit_gemm_properties(void) {
   opts.threads = 2;
   CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_ref) == GB_OK, "fp64 ref failed");
 
+  /* Verify col0 sharding + accumulate_into_out matches unsharded run to fp64 precision. */
+  const gb_weight_scheme_t sh_schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON,
+                                            GB_WEIGHT_RADEMACHER};
+  const int sh_bits[3] = {16, 32, 16};
+  for (int s = 0; s < 3; ++s) {
+    gb_gemm_opts_t o0 = gb_gemm_opts_default();
+    o0.scheme = sh_schemes[s];
+    o0.bits = sh_bits[s];
+    o0.threads = 2;
+    CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &o0, T_ref) == GB_OK, "unsharded failed");
+
+    o0.col0 = 0;
+    o0.accumulate_into_out = 0;
+    CHECK(gb_implicit_gemm_cpu(Phi, 128, k, B, 7, &o0, T_sharded) == GB_OK, "shard 0 failed");
+    o0.col0 = 128;
+    o0.accumulate_into_out = 1;
+    CHECK(gb_implicit_gemm_cpu(Phi + 128 * k, n - 128, k, B, 7, &o0, T_sharded) == GB_OK,
+          "shard 1 failed");
+    for (int64_t c = 0; c < 3; ++c) {
+      double max_r = 1e-12, max_e = 0.0;
+      for (int64_t b = 0; b < B; ++b) {
+        double r = fabs(T_ref[b * k + c]);
+        double e = fabs(T_sharded[b * k + c] - T_ref[b * k + c]);
+        if (r > max_r) max_r = r;
+        if (e > max_e) max_e = e;
+      }
+      CHECK(max_e / max_r < 1e-12, "col0 sharded sum mismatch vs unsharded");
+    }
+  }
+
+  /* Verify dynamic fp16 split across 24 orders of magnitude. */
+  CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_ref) == GB_OK, "fp64 ref 2 failed");
   opts.accum = GB_ACCUM_COMPENSATED;
   opts.simulate_fp16_split = 1;
   CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_sim) == GB_OK, "fp16 split comp failed");
-
-  /* Verify fp64 + simulate_fp16_split does not silently downgrade to fp32. */
   opts.accum = GB_ACCUM_FP64;
   CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_fp64_split) == GB_OK,
         "fp16 split fp64 failed");
@@ -330,6 +357,7 @@ static int test_implicit_gemm_properties(void) {
     CHECK(max_err64 / max_ref < 1e-5, "fp64 fp16-split relative error exceeded 1e-5");
   }
   for (int64_t b = 0; b < B; ++b) CHECK(T_sim[b * k + 3] == 0.0, "zero column not exact zero");
+  free(T_sharded);
   free(T_fp64_split);
   free(T_sim);
   free(T_ref);
@@ -342,12 +370,10 @@ static int test_implicit_gemm_properties(void) {
   int32_t* W_high = (int32_t*)malloc((size_t)(8 * nw) * sizeof(int32_t));
   CHECK(W_full && W_part && W_high, "malloc failed");
 
-  const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON, GB_WEIGHT_RADEMACHER};
-  const int bits_list[3] = {16, 32, 16};
   for (int s = 0; s < 3; ++s) {
     gb_gemm_opts_t wo = gb_gemm_opts_default();
-    wo.scheme = schemes[s];
-    wo.bits = bits_list[s];
+    wo.scheme = sh_schemes[s];
+    wo.bits = sh_bits[s];
     wo.threads = 2;
     CHECK(gb_weights_cpu(nw, Bw, 123456789ULL, &wo, W_full) == GB_OK, "W_full failed");
     CHECK(gb_weights_cpu(nw, 13, 123456789ULL, &wo, W_part) == GB_OK, "W_part1 failed");
@@ -424,7 +450,6 @@ static int test_implicit_gemm_properties(void) {
   return 0;
 }
 
-/* 6. CASI kidney dataset (157 pairs, r = -0.572), jackknife, and BCa intervals. */
 static int test_kidney_stats_and_bca(void) {
   FILE* fp = fopen("benchmarks/data/kidney.txt", "r");
   if (!fp) return 2;
@@ -504,21 +529,18 @@ static int test_kidney_stats_and_bca(void) {
   return 0;
 }
 
-/* 7. Defensive edge cases: zero variance, BCa poles/NaN, rounding mode, invalid args. */
 static int test_edge_cases(void) {
-  /* Zero-variance and negative-rounding-drift correlation. */
   double bad_sums[2][5] = {
-      {10.0, 10.0, 10.0, 10.0, 10.0}, /* dx = 0, dy = 0 for n = 10 */
-      {10.0, 10.0, 9.99, 9.99, 10.0}, /* dx < 0 and dy < 0 -> must return 0.0, not garbage */
+      {10.0, 10.0, 10.0, 10.0, 10.0},
+      {10.0, 10.0, 9.99, 9.99, 10.0},
   };
   double r_out[2] = {-99.0, -99.0};
   CHECK(gb_correlation_from_sums(&bad_sums[0][0], 2, 10, r_out) == GB_OK, "corr bad_sums failed");
   CHECK(r_out[0] == 0.0 && r_out[1] == 0.0, "degenerate variance did not yield 0.0 correlation");
 
-  /* BCa with constant jackknife (sum2 == 0), p0 == 0, and extreme acceleration pole. */
   double reps[8] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0};
   double jack_const[4] = {4.5, 4.5, 4.5, 4.5};
-  double jack_skew[4] = {0.0, 0.0, 0.0, -100.0}; /* strong positive acceleration a */
+  double jack_skew[4] = {0.0, 0.0, 0.0, -100.0};
   double ci_std[2], ci_pct[2], ci_bca[2];
 
   CHECK(gb_intervals_from_replicates(reps, 8, 4.5, jack_const, 4, 0.05, ci_std, ci_pct, ci_bca) ==
@@ -538,7 +560,6 @@ static int test_edge_cases(void) {
   CHECK(isfinite(ci_bca[0]) && isfinite(ci_bca[1]) && ci_bca[0] <= ci_bca[1],
         "BCa pole produced inverted or NaN interval");
 
-  /* Invalid arguments must be rejected cleanly. */
   CHECK(gb_intervals_from_replicates(reps, 8, 4.5, NULL, 0, 0.05, ci_std, ci_pct, ci_bca) ==
             GB_ERR_INVALID_ARG,
         "expected error when out_bca != NULL without jackknife");
@@ -550,7 +571,6 @@ static int test_edge_cases(void) {
                                      ci_bca) == GB_ERR_INVALID_ARG,
         "expected error on NaN replicate");
 
-  /* Rao-Wu invalid offset (empty stratum n_h == 0) rejected; all-singleton (draws == 0) works. */
   double y_s[2] = {0.0, 0.0}, sc_s[2] = {0.0, 0.0}, out_s[4] = {1.0, 1.0, 1.0, 1.0};
   int64_t bad_off[3] = {0, 0, 2};
   int64_t single_off[3] = {0, 1, 2};
@@ -560,7 +580,6 @@ static int test_edge_cases(void) {
         "singleton strata failed");
   CHECK(out_s[0] == 0.0 && out_s[3] == 0.0, "singleton strata nonzero output");
 
-  /* i.i.d. invalid n == 0 and C == 3 rejected cleanly (no SIGFPE). */
   float f_dummy[4] = {0.0f};
   double d_dummy[4] = {0.0};
   CHECK(gb_iid_moments_cpu(f_dummy, 1, 0, 2, 4, 0, 1u, 2u, 0, 1, d_dummy, NULL) ==
@@ -569,6 +588,12 @@ static int test_edge_cases(void) {
   CHECK(gb_iid_moments_cpu(f_dummy, 1, 2, 3, 4, 0, 1u, 2u, 0, 1, d_dummy, NULL) ==
             GB_ERR_INVALID_ARG,
         "expected error on C == 3");
+
+  /* Unaligned col0 rejected cleanly. */
+  gb_gemm_opts_t bad_col0 = gb_gemm_opts_default();
+  bad_col0.col0 = 64;
+  CHECK(gb_implicit_gemm_cpu(y_s, 2, 1, 2, 1ULL, &bad_col0, out_s) == GB_ERR_INVALID_ARG,
+        "expected error on col0 % 128 != 0");
 
   /* round_to_fp16 independence from dynamic FP rounding mode (FE_TOWARDZERO vs FE_TONEAREST). */
   double phi_r[8] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
@@ -589,10 +614,10 @@ static int test_edge_cases(void) {
   return 0;
 }
 
-/* 8. Native Apple Silicon Metal GPU parity against C CPU reference. */
-static int test_metal_rao_wu_parity(void) {
+static int test_metal_rao_wu_and_implicit_gemm(void) {
   if (!gb_metal_available()) return 2;
 
+  /* 1. Metal Rao-Wu (one-shot + resident handle) parity vs CPU. */
   const uint32_t H = 4;
   const uint32_t n_h[4] = {7, 40, 2, 513};
   const double N_h[4] = {50.0, 400.0, 9.0, 2000.0};
@@ -603,7 +628,6 @@ static int test_metal_rao_wu_parity(void) {
     offset64[h + 1] = (int64_t)offset32[h + 1];
   }
   uint32_t n = offset32[H], draws = n - H;
-
   double* y64 = (double*)malloc((size_t)n * sizeof(double));
   float* y32 = (float*)malloc((size_t)n * sizeof(float));
   double scale64[4];
@@ -631,9 +655,10 @@ static int test_metal_rao_wu_parity(void) {
   uint32_t k0 = 0x13579BDFu, k1 = 0x2468ACE0u;
   double* out_cpu = (double*)malloc((size_t)B * sizeof(double));
   float* out_gpu = (float*)malloc((size_t)B * sizeof(float));
+  float* out_res = (float*)malloc((size_t)B * sizeof(float));
   uint32_t* idx_cpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
   uint32_t* idx_gpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
-  CHECK(out_cpu && out_gpu && idx_cpu && idx_gpu, "malloc failed");
+  CHECK(out_cpu && out_gpu && out_res && idx_cpu && idx_gpu, "malloc failed");
 
   CHECK(gb_rao_wu_cpu(y64, offset64, scale64, H, B, start, k0, k1, record, 2, out_cpu, idx_cpu) ==
             GB_OK,
@@ -645,33 +670,97 @@ static int test_metal_rao_wu_parity(void) {
   CHECK(memcmp(idx_cpu, idx_gpu, (size_t)(record * draws) * sizeof(uint32_t)) == 0,
         "Metal GPU drawn indices differ from C CPU");
 
-  double max_ref = 1e-12, max_diff = 0.0;
+  gb_metal_rao_wu_handle_t* mh = NULL;
+  CHECK(gb_metal_rao_wu_create(y32, offset32, scale32, H, B, start, k0, k1, 128, &mh) == GB_OK &&
+            mh != NULL,
+        "gb_metal_rao_wu_create failed");
+  CHECK(gb_metal_rao_wu_run(mh, out_res, &ms) == GB_OK, "gb_metal_rao_wu_run failed");
+  gb_metal_rao_wu_destroy(mh);
+
+  double max_ref = 1e-12, max_diff = 0.0, max_res_diff = 0.0;
   for (uint32_t b = 0; b < B; ++b) {
     double a = fabs(out_cpu[b]);
     double d = fabs((double)out_gpu[b] - out_cpu[b]);
+    double dr = fabs((double)out_res[b] - out_cpu[b]);
     if (a > max_ref) max_ref = a;
     if (d > max_diff) max_diff = d;
+    if (dr > max_res_diff) max_res_diff = dr;
   }
-  CHECK(max_diff <= 1e-5 * max_ref, "Metal GPU float32 deviations mismatch C CPU float64");
-
-  /* Verify invalid Metal threads_per_group (non-multiple of SIMD width) is rejected cleanly. */
+  CHECK(max_diff <= 1e-5 * max_ref && max_res_diff <= 1e-5 * max_ref,
+        "Metal Rao-Wu float32 mismatch vs CPU float64");
   CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, 0, 17, out_gpu, NULL, &ms) ==
             GB_ERR_INVALID_ARG,
         "Metal accepted invalid threads_per_group");
 
   free(idx_gpu);
   free(idx_cpu);
+  free(out_res);
   free(out_gpu);
   free(out_cpu);
   free(y32);
   free(y64);
+
+  /* 2. Metal simdgroup_matrix implicit GEMM T = W Phi parity (Poisson16/32, Rademacher, col0). */
+  uint32_t ng = 512, kg = 17, Bg = 96;
+  double* phi64 = (double*)malloc((size_t)ng * kg * sizeof(double));
+  float* phi32 = (float*)malloc((size_t)ng * kg * sizeof(float));
+  double* t_cpu = (double*)malloc((size_t)Bg * kg * sizeof(double));
+  double* t_mtl = (double*)malloc((size_t)Bg * kg * sizeof(double));
+  double* t_sh = (double*)malloc((size_t)Bg * kg * sizeof(double));
+  CHECK(phi64 && phi32 && t_cpu && t_mtl && t_sh, "malloc failed");
+
+  for (size_t i = 0; i < (size_t)ng * kg; ++i) {
+    float v = (float)(2.0 * rand_uniform(&st) - 1.0);
+    phi32[i] = v;
+    phi64[i] = (double)v;
+  }
+
+  const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON, GB_WEIGHT_RADEMACHER};
+  const int bits_arr[3] = {16, 32, 16};
+  for (int s = 0; s < 3; ++s) {
+    gb_gemm_opts_t go = gb_gemm_opts_default();
+    go.scheme = schemes[s];
+    go.bits = bits_arr[s];
+    go.row0 = 13;
+    CHECK(gb_implicit_gemm_cpu(phi64, ng, kg, Bg, 2026ULL, &go, t_cpu) == GB_OK, "CPU gemm failed");
+    CHECK(gb_metal_implicit_gemm(phi32, ng, kg, Bg, 2026ULL, &go, t_mtl, &ms) == GB_OK,
+          "Metal gemm failed");
+
+    /* Sharded col0 = 0 + 256 must match unsharded Metal & CPU. */
+    go.col0 = 0;
+    go.accumulate_into_out = 0;
+    CHECK(gb_metal_implicit_gemm(phi32, 256, kg, Bg, 2026ULL, &go, t_sh, &ms) == GB_OK,
+          "Metal shard 0 failed");
+    go.col0 = 256;
+    go.accumulate_into_out = 1;
+    CHECK(gb_metal_implicit_gemm(phi32 + (size_t)256 * kg, ng - 256, kg, Bg, 2026ULL, &go, t_sh,
+                                 &ms) == GB_OK,
+          "Metal shard 1 failed");
+
+    double mr = 1e-12, md = 0.0, ms_d = 0.0;
+    for (size_t i = 0; i < (size_t)Bg * kg; ++i) {
+      double a = fabs(t_cpu[i]);
+      double d = fabs(t_mtl[i] - t_cpu[i]);
+      double ds = fabs(t_sh[i] - t_cpu[i]);
+      if (a > mr) mr = a;
+      if (d > md) md = d;
+      if (ds > ms_d) ms_d = ds;
+    }
+    CHECK(md <= 1e-5 * mr && ms_d <= 1e-5 * mr, "Metal implicit GEMM mismatch vs CPU fp64");
+  }
+
+  free(t_sh);
+  free(t_mtl);
+  free(t_cpu);
+  free(phi32);
+  free(phi64);
   return 0;
 }
 
 int main(void) {
   printf("gpu-bootstrap native C test suite\n");
-  printf("  OpenMP: %s | Threads: %d | AVX-512 bits: %d | Metal: %s (%s)\n",
-         gb_openmp_enabled() ? "enabled" : "disabled", gb_threads_available(), gb_simd_bits(),
+  printf("  Threading: %s | Threads: %d | SIMD bits: %d | Metal: %s (%s)\n",
+         gb_threading_backend(), gb_threads_available(), gb_simd_bits(),
          gb_metal_available() ? "available" : "unavailable",
          gb_metal_available() ? gb_metal_device_name() : "none");
 
@@ -679,10 +768,10 @@ int main(void) {
   RUN_TEST(test_lemire_uniformity_and_retry);
   RUN_TEST(test_rao_wu_cpu_and_ht_variance);
   RUN_TEST(test_iid_moments_scalar_vs_simd);
-  RUN_TEST(test_implicit_gemm_properties);
+  RUN_TEST(test_implicit_gemm_properties_and_sharding);
   RUN_TEST(test_kidney_stats_and_bca);
   RUN_TEST(test_edge_cases);
-  RUN_TEST(test_metal_rao_wu_parity);
+  RUN_TEST(test_metal_rao_wu_and_implicit_gemm);
 
   printf("Summary: %d passed, %d skipped, %d failed\n", g_passed, g_skipped, g_failed);
   return g_failed == 0 ? 0 : 1;

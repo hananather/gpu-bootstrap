@@ -1,25 +1,30 @@
 /*
- * Matrix-free weighted sums T = W Phi in native C11 + OpenMP.
+ * Matrix-free weighted sums T = W Phi in native C11 + multi-platform threading + SIMD.
  *
  * Bit-identical CPU twin of the GPU implicit GEMM generator:
- *   - 2D uint32 Philox4x32-r counter (q, row0 + b, 0, 0) eliminates 32-bit wrap-around.
+ *   - 2D uint32 Philox4x32-r counter (q_offset + q, row0 + b, 0, 0) eliminates 32-bit wrap-around
+ *     and enables bit-exact row sharding via `col0` (multiples of 128).
  *   - Poisson(1) weights via 16-bit 3-step binary search or 31-bit CDF inversion.
  *   - Rademacher (+/-1) wild bootstrap weights at 1 bit per weight (128 weights / block).
- *   - Streams weight tiles on the stack (O(1) weight memory, never allocates B x n).
- *   - Supports exact fp64, naive fp32, Neumaier-compensated fp32, and dynamic-scaled
- *     IEEE-754 binary16 (hi + lo) splitting matching Tensor Core execution.
+ *   - Cache-blocked (BB = 32, BN = 64/128) branchless microkernel keeps Phi L1-resident and
+ *     generates W on the fly using SIMD Philox (AVX-512 / AVX2 / ARM64 NEON).
+ *   - Supports exact fp64, naive fp32, Neumaier-compensated fp32, dynamic-scaled IEEE-754
+ *     binary16 (hi + lo) splitting, and shard accumulation (`accumulate_into_out`).
  */
 
 #include "gpu_bootstrap.h"
+#include "parallel.h"
 #include "philox_cpu.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#define GB_TILE_BB 32
+#define GB_TILE_BN_POIS 64
+#define GB_TILE_BN_RAD 128
+#define GB_STACK_K_LIMIT 64
 
 /* Exact round(2^31 * F(k)) for k = 0..8 where F is the Poisson(1) CDF. */
 static const int32_t GB_CDF31[9] = {
@@ -49,57 +54,483 @@ static inline int32_t poisson16(uint32_t u16) {
 }
 
 /*
- * Generate weights for columns [n0, n1) of replicate `row` into w_out[0 .. n1 - n0 - 1].
- * Matches the 2D counter (q, row, 0, 0) layout of the GPU kernel bit for bit.
+ * Generate int32 weights for global columns [g_n0, g_n1) of replicate `row` into
+ * w_out[0 .. g_n1 - g_n0 - 1], using SIMD Philox across full blocks.
  */
-static void generate_weight_slice(int64_t n0, int64_t n1, uint32_t row, uint32_t k0, uint32_t k1,
-                                  gb_weight_scheme_t scheme, int bits, int rounds,
+static void generate_weight_slice(int64_t g_n0, int64_t g_n1, uint32_t row, uint32_t k0,
+                                  uint32_t k1, gb_weight_scheme_t scheme, int bits, int rounds,
                                   int32_t* w_out) {
   if (scheme == GB_WEIGHT_RADEMACHER) {
-    int64_t q0 = n0 / 128;
-    int64_t q1 = (n1 + 127) / 128;
-    for (int64_t q = q0; q < q1; ++q) {
+    int64_t q0 = g_n0 / 128;
+    int64_t q1 = (g_n1 + 127) / 128;
+    int64_t q = q0;
+    for (; q + PHILOX_SIMD_LANES <= q1; q += PHILOX_SIMD_LANES) {
+      uint32_t words[4][PHILOX_SIMD_LANES];
+      philox_rounds_lanes((uint32_t)q, row, 0u, 0u, k0, k1, rounds, words);
+      for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+        int64_t base = (q + l) * 128;
+        int64_t lo = base > g_n0 ? base : g_n0;
+        int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
+        for (int64_t j = lo; j < hi; ++j) {
+          int64_t loc = j - base;
+          uint32_t bit = (words[loc >> 5][l] >> (uint32_t)(loc & 31)) & 1u;
+          w_out[j - g_n0] = 2 * (int32_t)bit - 1;
+        }
+      }
+    }
+    for (; q < q1; ++q) {
       uint32_t c[4] = {(uint32_t)q, row, 0u, 0u};
       philox_rounds(c, k0, k1, rounds);
       int64_t base = q * 128;
-      int64_t lo = base > n0 ? base : n0;
-      int64_t hi = (base + 128) < n1 ? (base + 128) : n1;
+      int64_t lo = base > g_n0 ? base : g_n0;
+      int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
       for (int64_t j = lo; j < hi; ++j) {
         int64_t loc = j - base;
         uint32_t bit = (c[loc >> 5] >> (uint32_t)(loc & 31)) & 1u;
-        w_out[j - n0] = (int32_t)(2 * (int32_t)bit - 1);
+        w_out[j - g_n0] = 2 * (int32_t)bit - 1;
       }
     }
     return;
   }
 
   if (bits == 32) {
-    int64_t q0 = n0 / 4;
-    int64_t q1 = (n1 + 3) / 4;
-    for (int64_t q = q0; q < q1; ++q) {
+    int64_t q0 = g_n0 / 4;
+    int64_t q1 = (g_n1 + 3) / 4;
+    int64_t q = q0;
+    for (; q + PHILOX_SIMD_LANES <= q1; q += PHILOX_SIMD_LANES) {
+      uint32_t words[4][PHILOX_SIMD_LANES];
+      philox_rounds_lanes((uint32_t)q, row, 0u, 0u, k0, k1, rounds, words);
+      for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+        int64_t base = (q + l) * 4;
+        for (int e = 0; e < 4; ++e) {
+          int64_t j = base + e;
+          if (j >= g_n0 && j < g_n1) w_out[j - g_n0] = poisson31(words[e][l]);
+        }
+      }
+    }
+    for (; q < q1; ++q) {
       uint32_t c[4] = {(uint32_t)q, row, 0u, 0u};
       philox_rounds(c, k0, k1, rounds);
       int64_t base = q * 4;
       for (int e = 0; e < 4; ++e) {
         int64_t j = base + e;
-        if (j >= n0 && j < n1) w_out[j - n0] = poisson31(c[e]);
+        if (j >= g_n0 && j < g_n1) w_out[j - g_n0] = poisson31(c[e]);
       }
     }
     return;
   }
 
   /* 16-bit Poisson(1): 8 weights per Philox block. */
-  int64_t q0 = n0 / 8;
-  int64_t q1 = (n1 + 7) / 8;
-  for (int64_t q = q0; q < q1; ++q) {
+  int64_t q0 = g_n0 / 8;
+  int64_t q1 = (g_n1 + 7) / 8;
+  int64_t q = q0;
+  for (; q + PHILOX_SIMD_LANES <= q1; q += PHILOX_SIMD_LANES) {
+    uint32_t words[4][PHILOX_SIMD_LANES];
+    philox_rounds_lanes((uint32_t)q, row, 0u, 0u, k0, k1, rounds, words);
+    for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+      int64_t base = (q + l) * 8;
+      for (int e = 0; e < 4; ++e) {
+        int64_t j0 = base + 2 * e;
+        int64_t j1 = j0 + 1;
+        if (j0 >= g_n0 && j0 < g_n1) w_out[j0 - g_n0] = poisson16(words[e][l] & 0xFFFFu);
+        if (j1 >= g_n0 && j1 < g_n1) w_out[j1 - g_n0] = poisson16((words[e][l] >> 16) & 0xFFFFu);
+      }
+    }
+  }
+  for (; q < q1; ++q) {
     uint32_t c[4] = {(uint32_t)q, row, 0u, 0u};
     philox_rounds(c, k0, k1, rounds);
     int64_t base = q * 8;
     for (int e = 0; e < 4; ++e) {
       int64_t j0 = base + 2 * e;
       int64_t j1 = j0 + 1;
-      if (j0 >= n0 && j0 < n1) w_out[j0 - n0] = poisson16(c[e] & 0xFFFFu);
-      if (j1 >= n0 && j1 < n1) w_out[j1 - n0] = poisson16((c[e] >> 16) & 0xFFFFu);
+      if (j0 >= g_n0 && j0 < g_n1) w_out[j0 - g_n0] = poisson16(c[e] & 0xFFFFu);
+      if (j1 >= g_n0 && j1 < g_n1) w_out[j1 - g_n0] = poisson16((c[e] >> 16) & 0xFFFFu);
+    }
+  }
+}
+
+/*
+ * Generate a transposed weight tile w_t[j - g_n0][b] for bb <= GB_TILE_BB rows
+ * starting at `row0` and global columns [g_n0, g_n1) (g_n1 - g_n0 <= 128).
+ * Vectorizes across rows in SIMD lanes so consecutive rows sit contiguous in w_t[j][b..b+L-1].
+ */
+#if defined(GB_PHILOX_NEON)
+static inline float32x4_t neon_poisson31_f32(uint32x4_t r) {
+  uint32x4_t u = vshrq_n_u32(r, 1);
+  uint32x4_t w = vdupq_n_u32(0u);
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[0])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[1])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[2])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[3])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[4])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[5])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[6])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[7])));
+  w = vsubq_u32(w, vcgeq_u32(u, vdupq_n_u32((uint32_t)GB_CDF31[8])));
+  return vcvtq_f32_u32(w);
+}
+
+static inline uint16x8_t neon_poisson16_u16(uint32x4_t r) {
+  uint16x8_t u = vreinterpretq_u16_u32(r);
+  uint16x8_t w = vdupq_n_u16(0u);
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[0])));
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[1])));
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[2])));
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[3])));
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[4])));
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[5])));
+  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[6])));
+  return w;
+}
+
+static inline void store_f32x4_as_f64(double* dst, float32x4_t v) {
+  vst1q_f64(dst, vcvt_f64_f32(vget_low_f32(v)));
+  vst1q_f64(dst + 2, vcvt_high_f64_f32(v));
+}
+#endif
+
+static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, int64_t bb,
+                                     uint32_t k0, uint32_t k1, gb_weight_scheme_t scheme, int bits,
+                                     int rounds, double w_t[][GB_TILE_BB]) {
+  int64_t b = 0;
+
+  if (scheme == GB_WEIGHT_RADEMACHER) {
+    int64_t q0 = g_n0 / 128;
+    int64_t q1 = (g_n1 + 127) / 128;
+#if defined(GB_PHILOX_NEON)
+    static const uint32_t k_lanes[4] = {0u, 1u, 2u, 3u};
+    const uint32x4_t lanes = vld1q_u32(k_lanes);
+    const uint32x4_t u_one = vdupq_n_u32(1u);
+    const int32x4_t s_one = vdupq_n_s32(1);
+    for (; b + 4 <= bb; b += 4) {
+      uint32x4_t vrow = vaddq_u32(vdupq_n_u32(row0 + (uint32_t)b), lanes);
+      for (int64_t q = q0; q < q1; ++q) {
+        uint32x4_t c[4] = {vdupq_n_u32((uint32_t)q), vrow, vdupq_n_u32(0u), vdupq_n_u32(0u)};
+        philox_rounds_neon(c, k0, k1, rounds);
+        int64_t base = q * 128;
+        if (base >= g_n0 && base + 128 <= g_n1) {
+          int64_t jbase = base - g_n0;
+          for (int e = 0; e < 4; ++e) {
+            uint32x4_t v = c[e];
+            for (int bit = 0; bit < 32; ++bit) {
+              int32x4_t s = vsubq_s32(vshlq_n_s32(vreinterpretq_s32_u32(vandq_u32(v, u_one)), 1),
+                                      s_one);
+              store_f32x4_as_f64(&w_t[jbase + e * 32 + bit][b], vcvtq_f32_s32(s));
+              v = vshrq_n_u32(v, 1);
+            }
+          }
+        } else {
+          uint32_t words[4][4];
+          for (int e = 0; e < 4; ++e) vst1q_u32(words[e], c[e]);
+          int64_t lo = base > g_n0 ? base : g_n0;
+          int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
+          for (int64_t j = lo; j < hi; ++j) {
+            int64_t loc = j - base;
+            for (int l = 0; l < 4; ++l) {
+              uint32_t bit = (words[loc >> 5][l] >> (uint32_t)(loc & 31)) & 1u;
+              w_t[j - g_n0][b + l] = (double)(2 * (int32_t)bit - 1);
+            }
+          }
+        }
+      }
+    }
+#else
+    for (; b + PHILOX_SIMD_LANES <= bb; b += PHILOX_SIMD_LANES) {
+      for (int64_t q = q0; q < q1; ++q) {
+        uint32_t words[4][PHILOX_SIMD_LANES];
+        philox_rounds_lanes_rows((uint32_t)q, row0 + (uint32_t)b, 0u, 0u, k0, k1, rounds, words);
+        int64_t base = q * 128;
+        int64_t lo = base > g_n0 ? base : g_n0;
+        int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
+        for (int64_t j = lo; j < hi; ++j) {
+          int64_t loc = j - base;
+          for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+            uint32_t bit = (words[loc >> 5][l] >> (uint32_t)(loc & 31)) & 1u;
+            w_t[j - g_n0][b + l] = (double)(2 * (int32_t)bit - 1);
+          }
+        }
+      }
+    }
+#endif
+    for (; b < bb; ++b) {
+      for (int64_t q = q0; q < q1; ++q) {
+        uint32_t c[4] = {(uint32_t)q, row0 + (uint32_t)b, 0u, 0u};
+        philox_rounds(c, k0, k1, rounds);
+        int64_t base = q * 128;
+        int64_t lo = base > g_n0 ? base : g_n0;
+        int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
+        for (int64_t j = lo; j < hi; ++j) {
+          int64_t loc = j - base;
+          uint32_t bit = (c[loc >> 5] >> (uint32_t)(loc & 31)) & 1u;
+          w_t[j - g_n0][b] = (double)(2 * (int32_t)bit - 1);
+        }
+      }
+    }
+    return;
+  }
+
+  if (bits == 32) {
+    int64_t q0 = g_n0 / 4;
+    int64_t q1 = (g_n1 + 3) / 4;
+#if defined(GB_PHILOX_NEON)
+    static const uint32_t k_lanes[4] = {0u, 1u, 2u, 3u};
+    const uint32x4_t lanes = vld1q_u32(k_lanes);
+    for (; b + 4 <= bb; b += 4) {
+      uint32x4_t vrow = vaddq_u32(vdupq_n_u32(row0 + (uint32_t)b), lanes);
+      for (int64_t q = q0; q < q1; ++q) {
+        uint32x4_t c[4] = {vdupq_n_u32((uint32_t)q), vrow, vdupq_n_u32(0u), vdupq_n_u32(0u)};
+        philox_rounds_neon(c, k0, k1, rounds);
+        int64_t base = q * 4;
+        if (base >= g_n0 && base + 4 <= g_n1) {
+          int64_t jbase = base - g_n0;
+          for (int e = 0; e < 4; ++e) {
+            store_f32x4_as_f64(&w_t[jbase + e][b], neon_poisson31_f32(c[e]));
+          }
+        } else {
+          uint32_t words[4][4];
+          for (int e = 0; e < 4; ++e) vst1q_u32(words[e], c[e]);
+          for (int e = 0; e < 4; ++e) {
+            int64_t j = base + e;
+            if (j >= g_n0 && j < g_n1) {
+              for (int l = 0; l < 4; ++l) w_t[j - g_n0][b + l] = (double)poisson31(words[e][l]);
+            }
+          }
+        }
+      }
+    }
+#else
+    for (; b + PHILOX_SIMD_LANES <= bb; b += PHILOX_SIMD_LANES) {
+      for (int64_t q = q0; q < q1; ++q) {
+        uint32_t words[4][PHILOX_SIMD_LANES];
+        philox_rounds_lanes_rows((uint32_t)q, row0 + (uint32_t)b, 0u, 0u, k0, k1, rounds, words);
+        int64_t base = q * 4;
+        for (int e = 0; e < 4; ++e) {
+          int64_t j = base + e;
+          if (j >= g_n0 && j < g_n1) {
+            for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+              w_t[j - g_n0][b + l] = (double)poisson31(words[e][l]);
+            }
+          }
+        }
+      }
+    }
+#endif
+    for (; b < bb; ++b) {
+      for (int64_t q = q0; q < q1; ++q) {
+        uint32_t c[4] = {(uint32_t)q, row0 + (uint32_t)b, 0u, 0u};
+        philox_rounds(c, k0, k1, rounds);
+        int64_t base = q * 4;
+        for (int e = 0; e < 4; ++e) {
+          int64_t j = base + e;
+          if (j >= g_n0 && j < g_n1) w_t[j - g_n0][b] = (double)poisson31(c[e]);
+        }
+      }
+    }
+    return;
+  }
+
+  /* 16-bit Poisson(1): 8 weights per Philox block. */
+  int64_t q0 = g_n0 / 8;
+  int64_t q1 = (g_n1 + 7) / 8;
+#if defined(GB_PHILOX_NEON)
+  static const uint32_t k_lanes[4] = {0u, 1u, 2u, 3u};
+  const uint32x4_t lanes = vld1q_u32(k_lanes);
+  for (; b + 4 <= bb; b += 4) {
+    uint32x4_t vrow = vaddq_u32(vdupq_n_u32(row0 + (uint32_t)b), lanes);
+    for (int64_t q = q0; q < q1; ++q) {
+      uint32x4_t c[4] = {vdupq_n_u32((uint32_t)q), vrow, vdupq_n_u32(0u), vdupq_n_u32(0u)};
+      philox_rounds_neon(c, k0, k1, rounds);
+      int64_t base = q * 8;
+      if (base >= g_n0 && base + 8 <= g_n1) {
+        int64_t jbase = base - g_n0;
+        for (int e = 0; e < 4; ++e) {
+          uint16x8_t w16 = neon_poisson16_u16(c[e]);
+          uint16x4_t w_lo = vuzp1_u16(vget_low_u16(w16), vget_high_u16(w16));
+          uint16x4_t w_hi = vuzp2_u16(vget_low_u16(w16), vget_high_u16(w16));
+          store_f32x4_as_f64(&w_t[jbase + 2 * e][b], vcvtq_f32_u32(vmovl_u16(w_lo)));
+          store_f32x4_as_f64(&w_t[jbase + 2 * e + 1][b], vcvtq_f32_u32(vmovl_u16(w_hi)));
+        }
+      } else {
+        uint32_t words[4][4];
+        for (int e = 0; e < 4; ++e) vst1q_u32(words[e], c[e]);
+        for (int e = 0; e < 4; ++e) {
+          int64_t j0 = base + 2 * e;
+          int64_t j1 = j0 + 1;
+          if (j0 >= g_n0 && j0 < g_n1) {
+            for (int l = 0; l < 4; ++l) {
+              w_t[j0 - g_n0][b + l] = (double)poisson16(words[e][l] & 0xFFFFu);
+            }
+          }
+          if (j1 >= g_n0 && j1 < g_n1) {
+            for (int l = 0; l < 4; ++l) {
+              w_t[j1 - g_n0][b + l] = (double)poisson16((words[e][l] >> 16) & 0xFFFFu);
+            }
+          }
+        }
+      }
+    }
+  }
+#else
+  for (; b + PHILOX_SIMD_LANES <= bb; b += PHILOX_SIMD_LANES) {
+    for (int64_t q = q0; q < q1; ++q) {
+      uint32_t words[4][PHILOX_SIMD_LANES];
+      philox_rounds_lanes_rows((uint32_t)q, row0 + (uint32_t)b, 0u, 0u, k0, k1, rounds, words);
+      int64_t base = q * 8;
+      for (int e = 0; e < 4; ++e) {
+        int64_t j0 = base + 2 * e;
+        int64_t j1 = j0 + 1;
+        if (j0 >= g_n0 && j0 < g_n1) {
+          for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+            w_t[j0 - g_n0][b + l] = (double)poisson16(words[e][l] & 0xFFFFu);
+          }
+        }
+        if (j1 >= g_n0 && j1 < g_n1) {
+          for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
+            w_t[j1 - g_n0][b + l] = (double)poisson16((words[e][l] >> 16) & 0xFFFFu);
+          }
+        }
+      }
+    }
+  }
+#endif
+  for (; b < bb; ++b) {
+    for (int64_t q = q0; q < q1; ++q) {
+      uint32_t c[4] = {(uint32_t)q, row0 + (uint32_t)b, 0u, 0u};
+      philox_rounds(c, k0, k1, rounds);
+      int64_t base = q * 8;
+      for (int e = 0; e < 4; ++e) {
+        int64_t j0 = base + 2 * e;
+        int64_t j1 = j0 + 1;
+        if (j0 >= g_n0 && j0 < g_n1) w_t[j0 - g_n0][b] = (double)poisson16(c[e] & 0xFFFFu);
+        if (j1 >= g_n0 && j1 < g_n1) w_t[j1 - g_n0][b] = (double)poisson16((c[e] >> 16) & 0xFFFFu);
+      }
+    }
+  }
+}
+
+/* Branchless register-blocked microkernel: acc[bb x k] += w_t[bn x bb]^T * phi_tile[bn x k]. */
+static void gemm_accum_f64(const double w_t[][GB_TILE_BB], const double* GB_RESTRICT phi_tile,
+                           int64_t bn, int64_t bb, int64_t k, double* GB_RESTRICT acc) {
+  int64_t b = 0;
+  for (; b + 4 <= bb; b += 4) {
+    double* r0 = acc + (size_t)(b + 0) * (size_t)k;
+    double* r1 = acc + (size_t)(b + 1) * (size_t)k;
+    double* r2 = acc + (size_t)(b + 2) * (size_t)k;
+    double* r3 = acc + (size_t)(b + 3) * (size_t)k;
+
+    int64_t c = 0;
+    for (; c + 8 <= k; c += 8) {
+#if defined(GB_PHILOX_NEON)
+      float64x2_t a00 = vld1q_f64(r0 + c + 0), a01 = vld1q_f64(r0 + c + 2);
+      float64x2_t a02 = vld1q_f64(r0 + c + 4), a03 = vld1q_f64(r0 + c + 6);
+      float64x2_t a10 = vld1q_f64(r1 + c + 0), a11 = vld1q_f64(r1 + c + 2);
+      float64x2_t a12 = vld1q_f64(r1 + c + 4), a13 = vld1q_f64(r1 + c + 6);
+      float64x2_t a20 = vld1q_f64(r2 + c + 0), a21 = vld1q_f64(r2 + c + 2);
+      float64x2_t a22 = vld1q_f64(r2 + c + 4), a23 = vld1q_f64(r2 + c + 6);
+      float64x2_t a30 = vld1q_f64(r3 + c + 0), a31 = vld1q_f64(r3 + c + 2);
+      float64x2_t a32 = vld1q_f64(r3 + c + 4), a33 = vld1q_f64(r3 + c + 6);
+      const double* p = phi_tile + c;
+      for (int64_t j = 0; j < bn; ++j) {
+        float64x2_t p0 = vld1q_f64(p + 0);
+        float64x2_t p1 = vld1q_f64(p + 2);
+        float64x2_t p2 = vld1q_f64(p + 4);
+        float64x2_t p3 = vld1q_f64(p + 6);
+        float64x2_t w01 = vld1q_f64(&w_t[j][b]);
+        float64x2_t w23 = vld1q_f64(&w_t[j][b + 2]);
+        a00 = vfmaq_laneq_f64(a00, p0, w01, 0);
+        a01 = vfmaq_laneq_f64(a01, p1, w01, 0);
+        a02 = vfmaq_laneq_f64(a02, p2, w01, 0);
+        a03 = vfmaq_laneq_f64(a03, p3, w01, 0);
+        a10 = vfmaq_laneq_f64(a10, p0, w01, 1);
+        a11 = vfmaq_laneq_f64(a11, p1, w01, 1);
+        a12 = vfmaq_laneq_f64(a12, p2, w01, 1);
+        a13 = vfmaq_laneq_f64(a13, p3, w01, 1);
+        a20 = vfmaq_laneq_f64(a20, p0, w23, 0);
+        a21 = vfmaq_laneq_f64(a21, p1, w23, 0);
+        a22 = vfmaq_laneq_f64(a22, p2, w23, 0);
+        a23 = vfmaq_laneq_f64(a23, p3, w23, 0);
+        a30 = vfmaq_laneq_f64(a30, p0, w23, 1);
+        a31 = vfmaq_laneq_f64(a31, p1, w23, 1);
+        a32 = vfmaq_laneq_f64(a32, p2, w23, 1);
+        a33 = vfmaq_laneq_f64(a33, p3, w23, 1);
+        p += k;
+      }
+      vst1q_f64(r0 + c + 0, a00); vst1q_f64(r0 + c + 2, a01);
+      vst1q_f64(r0 + c + 4, a02); vst1q_f64(r0 + c + 6, a03);
+      vst1q_f64(r1 + c + 0, a10); vst1q_f64(r1 + c + 2, a11);
+      vst1q_f64(r1 + c + 4, a12); vst1q_f64(r1 + c + 6, a13);
+      vst1q_f64(r2 + c + 0, a20); vst1q_f64(r2 + c + 2, a21);
+      vst1q_f64(r2 + c + 4, a22); vst1q_f64(r2 + c + 6, a23);
+      vst1q_f64(r3 + c + 0, a30); vst1q_f64(r3 + c + 2, a31);
+      vst1q_f64(r3 + c + 4, a32); vst1q_f64(r3 + c + 6, a33);
+#else
+      double a0[8], a1[8], a2[8], a3[8];
+      for (int u = 0; u < 8; ++u) {
+        a0[u] = r0[c + u]; a1[u] = r1[c + u]; a2[u] = r2[c + u]; a3[u] = r3[c + u];
+      }
+      const double* p = phi_tile + c;
+      for (int64_t j = 0; j < bn; ++j) {
+        double w0 = w_t[j][b + 0], w1 = w_t[j][b + 1];
+        double w2 = w_t[j][b + 2], w3 = w_t[j][b + 3];
+        for (int u = 0; u < 8; ++u) {
+          double pv = p[u];
+          a0[u] += w0 * pv;
+          a1[u] += w1 * pv;
+          a2[u] += w2 * pv;
+          a3[u] += w3 * pv;
+        }
+        p += k;
+      }
+      for (int u = 0; u < 8; ++u) {
+        r0[c + u] = a0[u]; r1[c + u] = a1[u]; r2[c + u] = a2[u]; r3[c + u] = a3[u];
+      }
+#endif
+    }
+    for (; c + 4 <= k; c += 4) {
+      double a0[4], a1[4], a2[4], a3[4];
+      for (int u = 0; u < 4; ++u) {
+        a0[u] = r0[c + u]; a1[u] = r1[c + u]; a2[u] = r2[c + u]; a3[u] = r3[c + u];
+      }
+      const double* p = phi_tile + c;
+      for (int64_t j = 0; j < bn; ++j) {
+        double w0 = w_t[j][b + 0], w1 = w_t[j][b + 1];
+        double w2 = w_t[j][b + 2], w3 = w_t[j][b + 3];
+        for (int u = 0; u < 4; ++u) {
+          double pv = p[u];
+          a0[u] += w0 * pv;
+          a1[u] += w1 * pv;
+          a2[u] += w2 * pv;
+          a3[u] += w3 * pv;
+        }
+        p += k;
+      }
+      for (int u = 0; u < 4; ++u) {
+        r0[c + u] = a0[u]; r1[c + u] = a1[u]; r2[c + u] = a2[u]; r3[c + u] = a3[u];
+      }
+    }
+    for (; c < k; ++c) {
+      double a0 = r0[c], a1 = r1[c], a2 = r2[c], a3 = r3[c];
+      const double* p = phi_tile + c;
+      for (int64_t j = 0; j < bn; ++j) {
+        double pv = *p;
+        a0 += w_t[j][b + 0] * pv;
+        a1 += w_t[j][b + 1] * pv;
+        a2 += w_t[j][b + 2] * pv;
+        a3 += w_t[j][b + 3] * pv;
+        p += k;
+      }
+      r0[c] = a0; r1[c] = a1; r2[c] = a2; r3[c] = a3;
+    }
+  }
+
+  for (; b < bb; ++b) {
+    double* rb = acc + (size_t)b * (size_t)k;
+    const double* p = phi_tile;
+    for (int64_t j = 0; j < bn; ++j) {
+      double w = w_t[j][b];
+      for (int64_t c = 0; c < k; ++c) rb[c] += w * p[c];
+      p += k;
     }
   }
 }
@@ -136,11 +567,28 @@ static gb_status_t resolve_gemm_opts(const gb_gemm_opts_t* in_opts, gb_gemm_opts
     return GB_ERR_INVALID_ARG;
   }
   if (o.scheme == GB_WEIGHT_POISSON && o.bits != 16 && o.bits != 32) return GB_ERR_INVALID_ARG;
-  if (o.rounds < 1 || o.row0 < 0) return GB_ERR_INVALID_ARG;
+  if (o.rounds < 1 || o.row0 < 0 || o.col0 < 0 || (o.col0 % 128) != 0) return GB_ERR_INVALID_ARG;
   if (o.block_n <= 0) o.block_n = 64;
   if (o.threads <= 0) o.threads = gb_threads_available();
   *out_opts = o;
   return GB_OK;
+}
+
+typedef struct {
+  int64_t n;
+  uint32_t k0;
+  uint32_t k1;
+  gb_gemm_opts_t o;
+  int32_t* out;
+} weights_ctx_t;
+
+static void weights_worker(int64_t lo, int64_t hi, void* raw) {
+  const weights_ctx_t* c = (const weights_ctx_t*)raw;
+  for (int64_t b = lo; b < hi; ++b) {
+    uint32_t row = (uint32_t)((uint64_t)c->o.row0 + (uint64_t)b);
+    generate_weight_slice(c->o.col0, c->o.col0 + c->n, row, c->k0, c->k1, c->o.scheme, c->o.bits,
+                          c->o.rounds, c->out + (size_t)b * (size_t)c->n);
+  }
 }
 
 gb_status_t gb_weights_cpu(int64_t n, int64_t B, uint64_t seed, const gb_gemm_opts_t* opts,
@@ -152,42 +600,88 @@ gb_status_t gb_weights_cpu(int64_t n, int64_t B, uint64_t seed, const gb_gemm_op
 
   uint32_t k0 = (uint32_t)(seed & 0xFFFFFFFFu);
   uint32_t k1 = (uint32_t)((seed >> 32) & 0xFFFFFFFFu);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(o.threads)
-#endif
-  for (int64_t b = 0; b < B; ++b) {
-    uint32_t row = (uint32_t)((uint64_t)o.row0 + (uint64_t)b);
-    generate_weight_slice(0, n, row, k0, k1, o.scheme, o.bits, o.rounds,
-                          out + (size_t)b * (size_t)n);
-  }
+  weights_ctx_t ctx = {n, k0, k1, o, out};
+  gb_parallel_for(B, o.threads, weights_worker, &ctx);
   return GB_OK;
 }
 
-/* Exact fp64 streaming path (zero heap allocation). */
-static void implicit_gemm_fp64_stream(const double* GB_RESTRICT phi, int64_t n, int64_t k,
-                                      int64_t B, uint32_t k0, uint32_t k1,
-                                      const gb_gemm_opts_t* o, double* GB_RESTRICT out) {
-  int64_t step = o->block_n < 128 ? o->block_n : 128;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(o->threads)
-#endif
-  for (int64_t b = 0; b < B; ++b) {
-    uint32_t row = (uint32_t)((uint64_t)o->row0 + (uint64_t)b);
-    double* out_row = out + (size_t)b * (size_t)k;
-    for (int64_t c = 0; c < k; ++c) out_row[c] = 0.0;
+typedef struct {
+  const double* phi;
+  int64_t n;
+  int64_t k;
+  int64_t B;
+  uint32_t k0;
+  uint32_t k1;
+  gb_gemm_opts_t o;
+  double* out;
+  atomic_int alloc_failed;
+} fp64_stream_ctx_t;
 
-    int32_t w_tile[128];
-    for (int64_t n0 = 0; n0 < n; n0 += step) {
-      int64_t n1 = (n0 + step) < n ? (n0 + step) : n;
-      generate_weight_slice(n0, n1, row, k0, k1, o->scheme, o->bits, o->rounds, w_tile);
-      for (int64_t j = n0; j < n1; ++j) {
-        double w = (double)w_tile[j - n0];
-        if (w == 0.0) continue;
-        const double* p_row = phi + (size_t)j * (size_t)k;
-        for (int64_t c = 0; c < k; ++c) out_row[c] += w * p_row[c];
-      }
+static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
+  fp64_stream_ctx_t* ctx = (fp64_stream_ctx_t*)raw;
+  const int64_t n = ctx->n;
+  const int64_t k = ctx->k;
+  const int64_t B = ctx->B;
+  const gb_gemm_opts_t* o = &ctx->o;
+  const int64_t step = (o->scheme == GB_WEIGHT_RADEMACHER) ? GB_TILE_BN_RAD : GB_TILE_BN_POIS;
+
+  double acc_stack[GB_TILE_BB * GB_STACK_K_LIMIT];
+  double* acc_buf = acc_stack;
+  if (k > GB_STACK_K_LIMIT) {
+    acc_buf = (double*)malloc((size_t)GB_TILE_BB * (size_t)k * sizeof(double));
+    if (!acc_buf) {
+      atomic_store_explicit(&ctx->alloc_failed, 1, memory_order_relaxed);
+      return;
     }
   }
+
+  double w_t[GB_TILE_BN_RAD][GB_TILE_BB];
+
+  for (int64_t s = lo_strip; s < hi_strip; ++s) {
+    int64_t b0 = s * GB_TILE_BB;
+    int64_t bb = (b0 + GB_TILE_BB <= B) ? GB_TILE_BB : (B - b0);
+    uint32_t row0 = (uint32_t)((uint64_t)o->row0 + (uint64_t)b0);
+
+    memset(acc_buf, 0, (size_t)bb * (size_t)k * sizeof(double));
+
+    for (int64_t n0 = 0; n0 < n; n0 += step) {
+      int64_t n1 = (n0 + step < n) ? (n0 + step) : n;
+      int64_t bn = n1 - n0;
+      generate_weight_tile_f64(o->col0 + n0, o->col0 + n1, row0, bb, ctx->k0, ctx->k1, o->scheme,
+                               o->bits, o->rounds, w_t);
+      gemm_accum_f64(w_t, ctx->phi + (size_t)n0 * (size_t)k, bn, bb, k, acc_buf);
+    }
+
+    double* out_strip = ctx->out + (size_t)b0 * (size_t)k;
+    size_t count = (size_t)bb * (size_t)k;
+    if (o->accumulate_into_out) {
+      for (size_t i = 0; i < count; ++i) out_strip[i] += acc_buf[i];
+    } else {
+      memcpy(out_strip, acc_buf, count * sizeof(double));
+    }
+  }
+
+  if (acc_buf != acc_stack) free(acc_buf);
+}
+
+/* Exact fp64 cache-blocked streaming path (zero heap allocation for k <= 64). */
+static gb_status_t implicit_gemm_fp64_stream(const double* GB_RESTRICT phi, int64_t n, int64_t k,
+                                             int64_t B, uint32_t k0, uint32_t k1,
+                                             const gb_gemm_opts_t* o, double* GB_RESTRICT out) {
+  int64_t nstrips = (B + GB_TILE_BB - 1) / GB_TILE_BB;
+  fp64_stream_ctx_t ctx;
+  ctx.phi = phi;
+  ctx.n = n;
+  ctx.k = k;
+  ctx.B = B;
+  ctx.k0 = k0;
+  ctx.k1 = k1;
+  ctx.o = *o;
+  ctx.out = out;
+  atomic_init(&ctx.alloc_failed, 0);
+
+  gb_parallel_for(nstrips, o->threads, fp64_stream_worker, &ctx);
+  return atomic_load_explicit(&ctx.alloc_failed, memory_order_relaxed) ? GB_ERR_ALLOC : GB_OK;
 }
 
 /* Prepare column scales and float32/fp16-split representation of Phi. */
@@ -242,120 +736,185 @@ static gb_status_t prepare_phi_scaled(const double* phi, int64_t n, int64_t k,
   return GB_OK;
 }
 
-/* Tiled OpenMP path with once-per-thread scratch buffers (fp64, fp32, or Neumaier). */
-static gb_status_t implicit_gemm_tiled(const double* col_scale, const float* hi_f,
-                                       const float* lo_f, int64_t n, int64_t k, int64_t B,
-                                       uint32_t k0, uint32_t k1, const gb_gemm_opts_t* o,
-                                       double* GB_RESTRICT out) {
-  int64_t eff_bn = (int64_t)o->block_n < n ? (int64_t)o->block_n : n;
-  int alloc_failed = 0;
+typedef struct {
+  const double* col_scale;
+  const float* hi_f;
+  const float* lo_f;
+  int64_t n;
+  int64_t k;
+  int64_t B;
+  int64_t eff_bn;
+  uint32_t k0;
+  uint32_t k1;
+  gb_gemm_opts_t o;
+  double* out;
+  atomic_int alloc_failed;
+} tiled_ctx_t;
 
-#ifdef _OPENMP
-#pragma omp parallel num_threads(o->threads)
-#endif
-  {
-    int use_fp64 = (o->accum == GB_ACCUM_FP64);
-    int use_comp = (o->accum == GB_ACCUM_COMPENSATED);
-    double* acc64 = use_fp64 ? (double*)malloc((size_t)k * sizeof(double)) : NULL;
-    float* acc32 = !use_fp64 ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
-    float* comp32 = use_comp ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
-    float* delta_hi = !use_fp64 ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
-    float* delta_lo = (!use_fp64 && lo_f) ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
-    int32_t* w_tile = (int32_t*)malloc((size_t)eff_bn * sizeof(int32_t));
+static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
+  tiled_ctx_t* ctx = (tiled_ctx_t*)raw;
+  const int64_t n = ctx->n;
+  const int64_t k = ctx->k;
+  const int64_t B = ctx->B;
+  const int64_t eff_bn = ctx->eff_bn;
+  const gb_gemm_opts_t* o = &ctx->o;
+  const int use_fp64 = (o->accum == GB_ACCUM_FP64);
+  const int use_comp = (o->accum == GB_ACCUM_COMPENSATED);
+  const size_t strip_elems = (size_t)GB_TILE_BB * (size_t)k;
 
-    int ok = (w_tile != NULL) &&
-             (use_fp64 ? (acc64 != NULL)
-                       : (acc32 != NULL && delta_hi != NULL && (!use_comp || comp32 != NULL) &&
-                          (!lo_f || delta_lo != NULL)));
-    if (!ok) {
-#ifdef _OPENMP
-#pragma omp atomic write
-#endif
-      alloc_failed = 1;
-    }
+  double* acc64 = use_fp64 ? (double*)malloc(strip_elems * sizeof(double)) : NULL;
+  float* acc32 = !use_fp64 ? (float*)malloc(strip_elems * sizeof(float)) : NULL;
+  float* comp32 = use_comp ? (float*)malloc(strip_elems * sizeof(float)) : NULL;
+  float* delta_hi = !use_fp64 ? (float*)malloc(strip_elems * sizeof(float)) : NULL;
+  float* delta_lo = (!use_fp64 && ctx->lo_f) ? (float*)malloc(strip_elems * sizeof(float)) : NULL;
 
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-    for (int64_t b = 0; b < B; ++b) {
-      if (!ok) continue;
-      uint32_t row = (uint32_t)((uint64_t)o->row0 + (uint64_t)b);
-      double* out_row = out + (size_t)b * (size_t)k;
-
-      if (use_fp64) {
-        for (int64_t c = 0; c < k; ++c) acc64[c] = 0.0;
-        for (int64_t n0 = 0; n0 < n; n0 += eff_bn) {
-          int64_t n1 = (n0 + eff_bn) < n ? (n0 + eff_bn) : n;
-          generate_weight_slice(n0, n1, row, k0, k1, o->scheme, o->bits, o->rounds, w_tile);
-          for (int64_t j = n0; j < n1; ++j) {
-            double w = (double)w_tile[j - n0];
-            if (w == 0.0) continue;
-            const float* ph = hi_f + (size_t)j * (size_t)k;
-            const float* pl = lo_f ? (lo_f + (size_t)j * (size_t)k) : NULL;
-            for (int64_t c = 0; c < k; ++c) {
-              double val = (double)ph[c] + (pl ? (double)pl[c] : 0.0);
-              acc64[c] += w * val;
-            }
-          }
-        }
-        for (int64_t c = 0; c < k; ++c) out_row[c] = acc64[c] * col_scale[c];
-        continue;
-      }
-
-      memset(acc32, 0, (size_t)k * sizeof(float));
-      if (comp32) memset(comp32, 0, (size_t)k * sizeof(float));
-
-      for (int64_t n0 = 0; n0 < n; n0 += eff_bn) {
-        int64_t n1 = (n0 + eff_bn) < n ? (n0 + eff_bn) : n;
-        generate_weight_slice(n0, n1, row, k0, k1, o->scheme, o->bits, o->rounds, w_tile);
-        memset(delta_hi, 0, (size_t)k * sizeof(float));
-        if (delta_lo) memset(delta_lo, 0, (size_t)k * sizeof(float));
-
-        for (int64_t j = n0; j < n1; ++j) {
-          float w = (float)w_tile[j - n0];
-          if (w == 0.0f) continue;
-          const float* ph = hi_f + (size_t)j * (size_t)k;
-          for (int64_t c = 0; c < k; ++c) delta_hi[c] += w * ph[c];
-          if (delta_lo) {
-            const float* pl = lo_f + (size_t)j * (size_t)k;
-            for (int64_t c = 0; c < k; ++c) delta_lo[c] += w * pl[c];
-          }
-        }
-
-        for (int64_t c = 0; c < k; ++c) {
-          float delta = delta_lo ? (delta_hi[c] + delta_lo[c]) : delta_hi[c];
-          if (use_comp) {
-            float a = acc32[c];
-            float t = a + delta;
-            if (isfinite(t)) {
-              if (fabsf(a) >= fabsf(delta)) {
-                comp32[c] += (a - t) + delta;
-              } else {
-                comp32[c] += (delta - t) + a;
-              }
-            }
-            acc32[c] = t;
-          } else {
-            acc32[c] += delta;
-          }
-        }
-      }
-
-      for (int64_t c = 0; c < k; ++c) {
-        double sum = use_comp ? ((double)acc32[c] + (double)comp32[c]) : (double)acc32[c];
-        out_row[c] = sum * col_scale[c];
-      }
-    }
-
+  int ok = use_fp64 ? (acc64 != NULL)
+                    : (acc32 != NULL && delta_hi != NULL && (!use_comp || comp32 != NULL) &&
+                       (!ctx->lo_f || delta_lo != NULL));
+  if (!ok) {
+    atomic_store_explicit(&ctx->alloc_failed, 1, memory_order_relaxed);
     free(acc64);
     free(acc32);
     free(comp32);
     free(delta_hi);
     free(delta_lo);
-    free(w_tile);
+    return;
   }
 
-  return alloc_failed ? GB_ERR_ALLOC : GB_OK;
+  double w_t[GB_TILE_BN_RAD][GB_TILE_BB];
+
+  for (int64_t s = lo_strip; s < hi_strip; ++s) {
+    int64_t b0 = s * GB_TILE_BB;
+    int64_t bb = (b0 + GB_TILE_BB <= B) ? GB_TILE_BB : (B - b0);
+    uint32_t row0 = (uint32_t)((uint64_t)o->row0 + (uint64_t)b0);
+    size_t active = (size_t)bb * (size_t)k;
+
+    if (use_fp64) {
+      memset(acc64, 0, active * sizeof(double));
+      for (int64_t n0 = 0; n0 < n; n0 += GB_TILE_BN_RAD) {
+        int64_t n1 = (n0 + GB_TILE_BN_RAD < n) ? (n0 + GB_TILE_BN_RAD) : n;
+        int64_t bn = n1 - n0;
+        generate_weight_tile_f64(o->col0 + n0, o->col0 + n1, row0, bb, ctx->k0, ctx->k1, o->scheme,
+                                 o->bits, o->rounds, w_t);
+        for (int64_t j = 0; j < bn; ++j) {
+          const float* ph = ctx->hi_f + (size_t)(n0 + j) * (size_t)k;
+          const float* pl = ctx->lo_f ? (ctx->lo_f + (size_t)(n0 + j) * (size_t)k) : NULL;
+          for (int64_t b = 0; b < bb; ++b) {
+            double w = w_t[j][b];
+            double* ar = acc64 + (size_t)b * (size_t)k;
+            if (pl) {
+              for (int64_t c = 0; c < k; ++c) ar[c] += w * ((double)ph[c] + (double)pl[c]);
+            } else {
+              for (int64_t c = 0; c < k; ++c) ar[c] += w * (double)ph[c];
+            }
+          }
+        }
+      }
+      for (int64_t b = 0; b < bb; ++b) {
+        double* out_row = ctx->out + (size_t)(b0 + b) * (size_t)k;
+        const double* ar = acc64 + (size_t)b * (size_t)k;
+        if (o->accumulate_into_out) {
+          for (int64_t c = 0; c < k; ++c) out_row[c] += ar[c] * ctx->col_scale[c];
+        } else {
+          for (int64_t c = 0; c < k; ++c) out_row[c] = ar[c] * ctx->col_scale[c];
+        }
+      }
+      continue;
+    }
+
+    memset(acc32, 0, active * sizeof(float));
+    if (comp32) memset(comp32, 0, active * sizeof(float));
+
+    for (int64_t n0 = 0; n0 < n; n0 += eff_bn) {
+      int64_t n1 = (n0 + eff_bn < n) ? (n0 + eff_bn) : n;
+      memset(delta_hi, 0, active * sizeof(float));
+      if (delta_lo) memset(delta_lo, 0, active * sizeof(float));
+
+      for (int64_t s0 = n0; s0 < n1; s0 += GB_TILE_BN_RAD) {
+        int64_t s1 = (s0 + GB_TILE_BN_RAD < n1) ? (s0 + GB_TILE_BN_RAD) : n1;
+        int64_t sbn = s1 - s0;
+        generate_weight_tile_f64(o->col0 + s0, o->col0 + s1, row0, bb, ctx->k0, ctx->k1, o->scheme,
+                                 o->bits, o->rounds, w_t);
+        for (int64_t j = 0; j < sbn; ++j) {
+          const float* ph = ctx->hi_f + (size_t)(s0 + j) * (size_t)k;
+          const float* pl = delta_lo ? (ctx->lo_f + (size_t)(s0 + j) * (size_t)k) : NULL;
+          for (int64_t b = 0; b < bb; ++b) {
+            float w = (float)w_t[j][b];
+            float* dh = delta_hi + (size_t)b * (size_t)k;
+            for (int64_t c = 0; c < k; ++c) dh[c] += w * ph[c];
+            if (pl) {
+              float* dl = delta_lo + (size_t)b * (size_t)k;
+              for (int64_t c = 0; c < k; ++c) dl[c] += w * pl[c];
+            }
+          }
+        }
+      }
+
+      for (size_t idx = 0; idx < active; ++idx) {
+        float delta = delta_lo ? (delta_hi[idx] + delta_lo[idx]) : delta_hi[idx];
+        if (use_comp) {
+          float a = acc32[idx];
+          float t = a + delta;
+          if (isfinite(t)) {
+            if (fabsf(a) >= fabsf(delta)) {
+              comp32[idx] += (a - t) + delta;
+            } else {
+              comp32[idx] += (delta - t) + a;
+            }
+          }
+          acc32[idx] = t;
+        } else {
+          acc32[idx] += delta;
+        }
+      }
+    }
+
+    for (int64_t b = 0; b < bb; ++b) {
+      double* out_row = ctx->out + (size_t)(b0 + b) * (size_t)k;
+      const float* a32 = acc32 + (size_t)b * (size_t)k;
+      const float* c32 = comp32 ? (comp32 + (size_t)b * (size_t)k) : NULL;
+      for (int64_t c = 0; c < k; ++c) {
+        double sum = use_comp ? ((double)a32[c] + (double)c32[c]) : (double)a32[c];
+        double val = sum * ctx->col_scale[c];
+        if (o->accumulate_into_out) {
+          out_row[c] += val;
+        } else {
+          out_row[c] = val;
+        }
+      }
+    }
+  }
+
+  free(acc64);
+  free(acc32);
+  free(comp32);
+  free(delta_hi);
+  free(delta_lo);
+}
+
+static gb_status_t implicit_gemm_tiled(const double* col_scale, const float* hi_f,
+                                       const float* lo_f, int64_t n, int64_t k, int64_t B,
+                                       uint32_t k0, uint32_t k1, const gb_gemm_opts_t* o,
+                                       double* GB_RESTRICT out) {
+  int64_t eff_bn = (int64_t)o->block_n < n ? (int64_t)o->block_n : n;
+  int64_t nstrips = (B + GB_TILE_BB - 1) / GB_TILE_BB;
+
+  tiled_ctx_t ctx;
+  ctx.col_scale = col_scale;
+  ctx.hi_f = hi_f;
+  ctx.lo_f = lo_f;
+  ctx.n = n;
+  ctx.k = k;
+  ctx.B = B;
+  ctx.eff_bn = eff_bn;
+  ctx.k0 = k0;
+  ctx.k1 = k1;
+  ctx.o = *o;
+  ctx.out = out;
+  atomic_init(&ctx.alloc_failed, 0);
+
+  gb_parallel_for(nstrips, o->threads, tiled_worker, &ctx);
+  return atomic_load_explicit(&ctx.alloc_failed, memory_order_relaxed) ? GB_ERR_ALLOC : GB_OK;
 }
 
 gb_status_t gb_implicit_gemm_cpu(const double* GB_RESTRICT phi, int64_t n, int64_t k, int64_t B,
@@ -370,8 +929,7 @@ gb_status_t gb_implicit_gemm_cpu(const double* GB_RESTRICT phi, int64_t n, int64
   uint32_t k1 = (uint32_t)((seed >> 32) & 0xFFFFFFFFu);
 
   if (o.accum == GB_ACCUM_FP64 && !o.simulate_fp16_split) {
-    implicit_gemm_fp64_stream(phi, n, k, B, k0, k1, &o, out);
-    return GB_OK;
+    return implicit_gemm_fp64_stream(phi, n, k, B, k0, k1, &o, out);
   }
 
   double* col_scale = NULL;

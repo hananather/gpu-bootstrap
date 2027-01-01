@@ -77,7 +77,8 @@ class build_py(_build_py):
         shutil.copytree(ROOT / "src" / "cuda", dst / "cuda")
         metal_dst = dst / "metal"
         metal_dst.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "src" / "metal" / "rao_wu.metal", metal_dst / "rao_wu.metal")
+        for shader in ("rao_wu.metal", "implicit_gemm.metal"):
+            shutil.copy2(ROOT / "src" / "metal" / shader, metal_dst / shader)
 
 
 def _native_extension() -> Extension:

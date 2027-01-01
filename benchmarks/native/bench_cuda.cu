@@ -60,7 +60,6 @@ int main(void) {
       continue;
     }
     if (gb_cuda_rao_wu_run(h, NULL, NULL) != GB_OK) {
-      fprintf(stderr, "  CUDA Rao-Wu %-12s: warmup failed\n", names[v]);
       gb_cuda_rao_wu_destroy(h);
       continue;
     }
@@ -81,6 +80,33 @@ int main(void) {
     gb_cuda_rao_wu_destroy(h);
   }
 
+  /* Native CUDA WMMA T = W Phi benchmark (n=10000, B=100000, K=16 & K=64). */
+  const uint32_t ks[2] = {16, 64};
+  for (int ki = 0; ki < 2; ++ki) {
+    uint32_t ng = 10000, Bg = 100000, K = ks[ki];
+    float* phi = (float*)xmalloc((size_t)ng * K * sizeof(float));
+    double* out = (double*)xmalloc((size_t)Bg * K * sizeof(double));
+    for (size_t i = 0; i < (size_t)ng * K; ++i) {
+      phi[i] = (float)((double)(splitmix64(&st) >> 11) * 0x1.0p-53 - 0.5);
+    }
+    gb_gemm_opts_t op = gb_gemm_opts_default();
+    op.accum = GB_ACCUM_COMPENSATED;
+    gb_gemm_opts_t orad = op;
+    orad.scheme = GB_WEIGHT_RADEMACHER;
+
+    double ms_p = 0.0, ms_r = 0.0;
+    (void)gb_cuda_implicit_gemm(phi, ng, K, Bg, 42ULL, &op, out, NULL);
+    (void)gb_cuda_implicit_gemm(phi, ng, K, Bg, 42ULL, &op, out, &ms_p);
+    (void)gb_cuda_implicit_gemm(phi, ng, K, Bg, 42ULL, &orad, out, &ms_r);
+    double flops = 2.0 * (double)Bg * (double)ng * (double)K;
+    printf("  CUDA WMMA T=W*Phi (n=%u K=%u B=%u) | P16: %6.2f ms (%5.1f TF/s) | "
+           "Rad: %6.2f ms (%5.1f TF/s)\n",
+           ng, K, Bg, ms_p, ms_p > 0.0 ? flops / (ms_p * 1e9) : 0.0, ms_r,
+           ms_r > 0.0 ? flops / (ms_r * 1e9) : 0.0);
+    free(out);
+    free(phi);
+  }
+
   /* i.i.d. correlation pairs benchmark (R=1000 datasets, n=157, B=2000). */
   uint32_t R = 1000, n_iid = 157, B_iid = 2000;
   float* F = (float*)xmalloc((size_t)R * (size_t)n_iid * 2u * sizeof(float));
@@ -89,7 +115,6 @@ int main(void) {
     F[i] = (float)((double)(splitmix64(&st) >> 11) * 0x1.0p-53 - 0.5);
   }
 
-  /* Warmup + timed runs. */
   double ms_unrolled = 1e30, ms_poisson = 1e30;
   (void)gb_cuda_iid_moments(F, R, n_iid, 2, B_iid, 0, 1u, 2u, 0, GB_CUDA_IID_UNROLLED_SHARED, 256,
                             out_iid, NULL, NULL);
@@ -114,7 +139,7 @@ int main(void) {
     if (ms < ms_poisson) ms_poisson = ms;
   }
   if (ok_u && ok_p) {
-    printf("  CUDA i.i.d. pairs (R=%u n=%u B=%u) | unrolled_shared: %6.3f ms | poisson: %6.3f ms\n",
+    printf("  CUDA i.i.d. pairs (R=%u n=%u B=%u) | unrolled_shared: %6.3f ms | poisson16: %6.3f ms\n",
            R, n_iid, B_iid, ms_unrolled, ms_poisson);
   }
 

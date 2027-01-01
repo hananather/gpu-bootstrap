@@ -1,4 +1,4 @@
-"""Minimal ctypes loader for the native C/OpenMP/Metal/CUDA library (libgpubootstrap)."""
+"""Minimal ctypes loader for the native C/OpenMP/GCD/Metal/CUDA library (libgpubootstrap)."""
 
 from __future__ import annotations
 
@@ -57,9 +57,11 @@ class GBGemmOpts(ctypes.Structure):
         ("bits", ctypes.c_int),
         ("rounds", ctypes.c_int),
         ("row0", ctypes.c_int64),
+        ("col0", ctypes.c_int64),
         ("block_n", ctypes.c_int),
         ("threads", ctypes.c_int),
         ("simulate_fp16_split", ctypes.c_int),
+        ("accumulate_into_out", ctypes.c_int),
     ]
 
 
@@ -91,6 +93,8 @@ def _configure_abi(lib: ctypes.CDLL) -> ctypes.CDLL:
         getattr(lib, fn).argtypes = []
         getattr(lib, fn).restype = c_i
 
+    lib.gb_threading_backend.argtypes = []
+    lib.gb_threading_backend.restype = ctypes.c_char_p
     lib.gb_metal_device_name.argtypes = []
     lib.gb_metal_device_name.restype = ctypes.c_char_p
     lib.gb_cuda_device_name.argtypes = [ctypes.c_char_p, c_i]
@@ -129,10 +133,29 @@ def _configure_abi(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.gb_intervals_from_replicates.argtypes = [c_p, c_i64, c_d, c_p, c_i64, c_d, c_p, c_p, c_p]
     lib.gb_intervals_from_replicates.restype = c_i
 
+    lib.gb_metal_implicit_gemm.argtypes = [
+        c_p, c_u32, c_u32, c_u32, c_u64, ctypes.POINTER(GBGemmOpts), c_p, c_p
+    ]
+    lib.gb_metal_implicit_gemm.restype = c_i
+
     lib.gb_metal_rao_wu.argtypes = [
         c_p, c_p, c_p, c_u32, c_u32, c_u32, c_u32, c_u32, c_u32, c_u32, c_p, c_p, c_p
     ]
     lib.gb_metal_rao_wu.restype = c_i
+
+    lib.gb_metal_rao_wu_create.argtypes = [
+        c_p, c_p, c_p, c_u32, c_u32, c_u32, c_u32, c_u32, c_u32, c_p
+    ]
+    lib.gb_metal_rao_wu_create.restype = c_i
+    lib.gb_metal_rao_wu_run.argtypes = [c_p, c_p, c_p]
+    lib.gb_metal_rao_wu_run.restype = c_i
+    lib.gb_metal_rao_wu_destroy.argtypes = [c_p]
+    lib.gb_metal_rao_wu_destroy.restype = None
+
+    lib.gb_cuda_implicit_gemm.argtypes = [
+        c_p, c_u32, c_u32, c_u32, c_u64, ctypes.POINTER(GBGemmOpts), c_p, c_p
+    ]
+    lib.gb_cuda_implicit_gemm.restype = c_i
 
     lib.gb_cuda_rao_wu.argtypes = [
         c_p, c_p, c_p, c_u32, c_u32, c_u32, c_u32, c_u32, c_u32, c_i, c_u32, c_p, c_p, c_p
@@ -187,7 +210,7 @@ def _compile_fallback() -> Path:
     metal_src = (root / "src" / "metal" / "metal_host.m") if is_macos else None
 
     hasher = hashlib.sha256(raw_cc.encode())
-    for p in [include / "gpu_bootstrap.h", include / "philox_cpu.h", *c_sources]:
+    for p in [include / "gpu_bootstrap.h", include / "philox_cpu.h", root / "src" / "cpu" / "parallel.h", *c_sources]:
         hasher.update(p.read_bytes())
     if metal_src is not None:
         hasher.update(metal_src.read_bytes())
@@ -198,7 +221,6 @@ def _compile_fallback() -> Path:
     folder.mkdir(mode=0o700, exist_ok=True)
     ext = ".dylib" if is_macos else ".so"
 
-    # Check both cached variants before spawning a compiler.
     for suffix in ("-omp", ""):
         cached = folder / f"libgpubootstrap-{digest}{suffix}{ext}"
         if cached.is_file():
@@ -271,7 +293,6 @@ def load_lib() -> ctypes.CDLL:
             _cache["origin"] = str(path)
             return lib
 
-        # Prefer Makefile build/libgpubootstrap (may include USE_CUDA=1) over CPU-only wheel ext.
         candidates: list[Path] = []
         root = repo_root()
         if root is not None:

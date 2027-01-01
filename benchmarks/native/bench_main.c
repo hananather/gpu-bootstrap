@@ -76,6 +76,14 @@ static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeat
 
   double best_sc = 1e30, best_si = 1e30, best_mtl = 1e30;
   int mtl_ok = 0;
+  gb_metal_rao_wu_handle_t* mh = NULL;
+  if (gb_metal_available()) {
+    if (gb_metal_rao_wu_create(y32, off32, sc32, (uint32_t)H, (uint32_t)B, 0, 1u, 2u, 0, &mh) ==
+        GB_OK) {
+      (void)gb_metal_rao_wu_run(mh, NULL, NULL); /* warmup */
+    }
+  }
+
   for (int r = 0; r < repeats; ++r) {
     double t0 = now_ms();
     if (gb_rao_wu_cpu(y64, off64, sc64, H, B, 0, 1u, 2u, 0, 0, out64, NULL) != GB_OK) exit(1);
@@ -87,23 +95,23 @@ static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeat
     dt = now_ms() - t0;
     if (dt < best_si) best_si = dt;
 
-    if (gb_metal_available()) {
+    if (mh) {
       double gpu_ms = 0.0;
-      if (gb_metal_rao_wu(y32, off32, sc32, (uint32_t)H, (uint32_t)B, 0, 1u, 2u, 0, 128, out32,
-                          NULL, &gpu_ms) == GB_OK) {
+      if (gb_metal_rao_wu_run(mh, out32, &gpu_ms) == GB_OK) {
         mtl_ok = 1;
         if (gpu_ms < best_mtl) best_mtl = gpu_ms;
       }
     }
   }
+  gb_metal_rao_wu_destroy(mh);
 
   double total_draws = (double)B * (double)draws;
-  printf("  Rao-Wu (n=%-6lld H=%-3lld B=%-6lld) | CPU scalar: %7.2f ms (%5.2f Gdraws/s) | "
-         "CPU SIMD: %7.2f ms (%5.2f Gdraws/s)",
+  printf("  Rao-Wu  (n=%-6lld H=%-3lld B=%-6lld) | CPU scalar: %6.2f ms (%5.2f Gd/s) | "
+         "CPU SIMD: %6.2f ms (%5.2f Gd/s)",
          (long long)n, (long long)H, (long long)B, best_sc, safe_rate(total_draws, best_sc),
          best_si, safe_rate(total_draws, best_si));
   if (mtl_ok) {
-    printf(" | Metal GPU: %7.2f ms (%5.2f Gdraws/s)", best_mtl, safe_rate(total_draws, best_mtl));
+    printf(" | Metal GPU: %6.2f ms (%5.2f Gd/s)", best_mtl, safe_rate(total_draws, best_mtl));
   }
   printf("\n");
 
@@ -118,11 +126,14 @@ static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeat
 }
 
 static void bench_implicit_gemm(int64_t n, int64_t k, int64_t B, int repeats) {
-  double* Phi = (double*)xmalloc((size_t)(n * k) * sizeof(double));
+  double* Phi64 = (double*)xmalloc((size_t)(n * k) * sizeof(double));
+  float* Phi32 = (float*)xmalloc((size_t)(n * k) * sizeof(float));
   double* out = (double*)xmalloc((size_t)(B * k) * sizeof(double));
   uint64_t st = 77;
   for (int64_t i = 0; i < n * k; ++i) {
-    Phi[i] = (double)(splitmix64(&st) >> 11) * 0x1.0p-53 - 0.5;
+    double v = (double)(splitmix64(&st) >> 11) * 0x1.0p-53 - 0.5;
+    Phi64[i] = v;
+    Phi32[i] = (float)v;
   }
 
   gb_gemm_opts_t op = gb_gemm_opts_default();
@@ -130,26 +141,53 @@ static void bench_implicit_gemm(int64_t n, int64_t k, int64_t B, int repeats) {
   orad.scheme = GB_WEIGHT_RADEMACHER;
 
   double best_pois = 1e30, best_rad = 1e30;
+  double best_mtl_p = 1e30, best_mtl_r = 1e30;
+  int mtl_ok = 0;
+
+  if (gb_metal_available()) {
+    (void)gb_metal_implicit_gemm(Phi32, (uint32_t)n, (uint32_t)k, (uint32_t)B, 2026ULL, &op, out,
+                                 NULL);
+  }
+
   for (int r = 0; r < repeats; ++r) {
     double t0 = now_ms();
-    if (gb_implicit_gemm_cpu(Phi, n, k, B, 2026ULL, &op, out) != GB_OK) exit(1);
+    if (gb_implicit_gemm_cpu(Phi64, n, k, B, 2026ULL, &op, out) != GB_OK) exit(1);
     double dt = now_ms() - t0;
     if (dt < best_pois) best_pois = dt;
 
     t0 = now_ms();
-    if (gb_implicit_gemm_cpu(Phi, n, k, B, 2026ULL, &orad, out) != GB_OK) exit(1);
+    if (gb_implicit_gemm_cpu(Phi64, n, k, B, 2026ULL, &orad, out) != GB_OK) exit(1);
     dt = now_ms() - t0;
     if (dt < best_rad) best_rad = dt;
+
+    if (gb_metal_available()) {
+      double g_ms = 0.0;
+      if (gb_metal_implicit_gemm(Phi32, (uint32_t)n, (uint32_t)k, (uint32_t)B, 2026ULL, &op, out,
+                                 &g_ms) == GB_OK) {
+        mtl_ok = 1;
+        if (g_ms < best_mtl_p) best_mtl_p = g_ms;
+      }
+      if (gb_metal_implicit_gemm(Phi32, (uint32_t)n, (uint32_t)k, (uint32_t)B, 2026ULL, &orad, out,
+                                 &g_ms) == GB_OK) {
+        if (g_ms < best_mtl_r) best_mtl_r = g_ms;
+      }
+    }
   }
 
   double flops = 2.0 * (double)B * (double)n * (double)k;
-  printf("  T=W*Phi (n=%-6lld k=%-2lld B=%-5lld) | Poisson16:  %7.2f ms (%5.2f GFLOP/s)  | "
-         "Rademacher: %7.2f ms (%5.2f GFLOP/s)\n",
+  printf("  T=W*Phi (n=%-6lld k=%-2lld B=%-5lld) | CPU P16: %5.2f ms (%6.1f GF/s) | "
+         "CPU Rad: %5.2f ms (%6.1f GF/s)",
          (long long)n, (long long)k, (long long)B, best_pois, safe_rate(flops, best_pois), best_rad,
          safe_rate(flops, best_rad));
+  if (mtl_ok) {
+    printf(" | Metal P16: %5.2f ms (%6.1f GF/s) | Metal Rad: %5.2f ms (%6.1f GF/s)", best_mtl_p,
+           safe_rate(flops, best_mtl_p), best_mtl_r, safe_rate(flops, best_mtl_r));
+  }
+  printf("\n");
 
   free(out);
-  free(Phi);
+  free(Phi32);
+  free(Phi64);
 }
 
 int main(int argc, char** argv) {
@@ -167,8 +205,8 @@ int main(int argc, char** argv) {
   }
 
   printf("gpu-bootstrap native benchmark\n");
-  printf("  OpenMP: %s | Threads: %d | AVX-512 bits: %d | Metal: %s (%s)\n\n",
-         gb_openmp_enabled() ? "enabled" : "disabled", gb_threads_available(), gb_simd_bits(),
+  printf("  Threading: %s | Threads: %d | SIMD bits: %d | Metal: %s (%s)\n\n",
+         gb_threading_backend(), gb_threads_available(), gb_simd_bits(),
          gb_metal_available() ? "available" : "unavailable",
          gb_metal_available() ? gb_metal_device_name() : "none");
 
@@ -178,8 +216,8 @@ int main(int argc, char** argv) {
   } else {
     bench_rao_wu(20, 500, 2000, 3);
     bench_rao_wu(20, 500, 10000, 3);
-    bench_implicit_gemm(4096, 8, 1024, 3);
     bench_implicit_gemm(16384, 8, 1024, 3);
+    bench_implicit_gemm(65536, 32, 2048, 3);
   }
   return 0;
 }

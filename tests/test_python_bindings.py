@@ -1,16 +1,19 @@
-"""Tests for the thin Python bindings over libgpubootstrap + SciPy BCa cross-check."""
+"""Tests for thin Python bindings, sharded streaming, SciPy BCa parity, and verification tools."""
 
 from __future__ import annotations
 
 import inspect
 import math
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import gpu_bootstrap as gb
+from gpu_bootstrap.triton_gemm import bootstrap_sums_cpu
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,12 +22,14 @@ def test_runtime_info_and_native_source_layout():
     info = gb.runtime_info()
     assert Path(info["library"]).is_file()
     assert info["threads"] >= 1
-    assert info["simd_bits"] in (0, 512)
+    assert info["threading"] in ("openmp", "gcd", "pthreads", "serial")
+    assert info["simd_bits"] in (0, 128, 256, 512)
 
     for rel in (
         "include/gpu_bootstrap.h",
         "include/philox_cpu.h",
         "include/philox_cuda.cuh",
+        "src/cpu/parallel.h",
         "src/cpu/rao_wu.c",
         "src/cpu/iid.c",
         "src/cpu/implicit_gemm.c",
@@ -32,21 +37,26 @@ def test_runtime_info_and_native_source_layout():
         "src/cpu/runtime.c",
         "src/cuda/rao_wu.cu",
         "src/cuda/iid.cu",
+        "src/cuda/implicit_gemm.cu",
         "src/metal/rao_wu.metal",
+        "src/metal/implicit_gemm.metal",
         "src/metal/metal_host.m",
         "benchmarks/native/bench_main.c",
         "benchmarks/native/bench_cuda.cu",
+        "benchmarks/verify_suite.py",
+        "tools/roofline_sim.py",
+        "tools/sass_audit.py",
     ):
-        assert (ROOT / rel).is_file(), f"Missing native source: {rel}"
+        assert (ROOT / rel).is_file(), f"Missing file: {rel}"
 
-    # Verify CUDA Poisson(1) CDF table matches exact floor(2^32 * F(k)).
+    # Verify CUDA 16-bit Poisson CDF table matches exact round(2^16 * F(k)).
     cu_text = (ROOT / "src/cuda/iid.cu").read_text()
-    match = re.search(r"POISSON\[12\]\s*=\s*\{([^}]+)\}", cu_text)
+    match = re.search(r"CDF16\[7\]\s*=\s*\{([^}]+)\}", cu_text)
     assert match is not None
     parsed = [int(tok.strip().rstrip("uU")) for tok in match.group(1).split(",") if tok.strip()]
     expected = [
-        int(math.floor(2**32 * sum(math.exp(-1.0) / math.factorial(j) for j in range(k + 1))))
-        for k in range(12)
+        round(sum(math.exp(-1.0) / math.factorial(j) for j in range(k + 1)) * 2**16)
+        for k in range(7)
     ]
     assert parsed == expected
 
@@ -81,7 +91,7 @@ def test_batched_wls_and_greg_match_exact_lstsq():
     rng = np.random.default_rng(42)
     n, p, B = 80, 4, 25
     X = np.column_stack([np.ones(n), rng.standard_normal((n, p - 1))])
-    y = X @ np.array([2.0, -1.5, 0.7, 3.2]) + rng.standard_normal(n)
+    y = np.dot(X, np.array([2.0, -1.5, 0.7, 3.2])) + rng.standard_normal(n)
     W = rng.gamma(2.0, 1.0, size=(B, n))
 
     betas = gb.batched_wls(X, y, W)
@@ -103,7 +113,6 @@ def test_c_iid_moments_and_bca_match_scipy_on_casi_kidney():
     assert kidney.shape == (157, 2)
     F = (kidney - kidney.mean(axis=0)).astype(np.float32)
 
-    # Verify both C=1 (mean) and C=2 (correlation pairs).
     sums_c1, _ = gb.iid_moments(F[:, :1], B=128, seed=99)
     assert sums_c1.shape == (1, 128, 1)
 
@@ -151,16 +160,27 @@ def test_c_iid_moments_and_bca_match_scipy_on_casi_kidney():
     np.testing.assert_allclose(cis["BCa"], bca_ref, rtol=0, atol=1e-12)
 
 
-def test_implicit_gemm_public_api_and_input_validation():
+def test_implicit_gemm_streaming_metal_and_validation():
     rng = np.random.default_rng(7)
-    Phi = rng.standard_normal((128, 6)) * np.array([1e6, 1e-6, 1.0, 10.0, 0.0, -5.0])
+    Phi = rng.standard_normal((384, 6)) * np.array([1e6, 1e-6, 1.0, 10.0, 0.0, -5.0])
 
-    # Exercise top-level bootstrap_sums() & weights() (accumulate="auto" -> exact fp64 on CPU).
-    W_p = gb.weights(128, 32, seed=99, scheme="poisson", bits=16, row0=5, backend="cpu")
+    W_p = gb.weights(384, 32, seed=99, scheme="poisson", bits=16, row0=5, backend="cpu")
     T_p = gb.bootstrap_sums(Phi, B=32, seed=99, scheme="poisson", bits=16, row0=5, backend="cpu")
     np.testing.assert_allclose(T_p, np.dot(W_p.astype(np.float64), Phi), rtol=1e-12)
 
-    T_split = gb.bootstrap_sums_cpu(
+    # Sharded streaming matches unsharded execution to fp64 precision.
+    T_stream = gb.bootstrap_sums_stream(
+        [Phi[:128], Phi[128:256], Phi[256:]],
+        B=32,
+        seed=99,
+        scheme="poisson",
+        bits=16,
+        row0=5,
+        backend="cpu",
+    )
+    np.testing.assert_allclose(T_stream, T_p, rtol=1e-12)
+
+    T_split = bootstrap_sums_cpu(
         Phi, B=32, seed=99, row0=5, accumulate="compensated", simulate_fp16_split=True
     )
     for col in (0, 1, 2, 3, 5):
@@ -168,14 +188,25 @@ def test_implicit_gemm_public_api_and_input_validation():
         assert rel < 1e-5
     assert np.all(T_split[:, 4] == 0.0)
 
-    W_r = gb.weights(128, 32, seed=99, scheme="rademacher", backend="cpu")
+    W_r = gb.weights(384, 32, seed=99, scheme="rademacher", backend="cpu")
     assert set(np.unique(W_r).tolist()) == {-1, 1}
     T_r = gb.bootstrap_sums(Phi, B=32, seed=99, scheme="rademacher", backend="cpu")
     np.testing.assert_allclose(T_r, np.dot(W_r.astype(np.float64), Phi), rtol=1e-12)
 
-    # Input validation raises clean ValueError / RuntimeError rather than crashing C.
+    if gb.runtime_info()["metal"]:
+        Phi32 = rng.standard_normal((384, 8)).astype(np.float32)
+        T_cpu = gb.bootstrap_sums(Phi32, B=48, seed=77, scheme="rademacher", backend="cpu")
+        T_mtl = gb.bootstrap_sums(Phi32, B=48, seed=77, scheme="rademacher", backend="metal")
+        T_mtl_s = gb.bootstrap_sums_stream(
+            [Phi32[:128], Phi32[128:]], B=48, seed=77, scheme="rademacher", backend="metal"
+        )
+        assert np.max(np.abs(T_mtl - T_cpu)) <= 1e-5 * np.max(np.abs(T_cpu))
+        assert np.max(np.abs(T_mtl_s - T_cpu)) <= 1e-5 * np.max(np.abs(T_cpu))
+
     with pytest.raises(ValueError):
         gb.bootstrap_sums(Phi, B=0, seed=1, backend="cpu")
+    with pytest.raises(ValueError):
+        gb.bootstrap_sums(Phi, B=4, seed=1, col0=64, backend="cpu")
     with pytest.raises(ValueError):
         gb.bootstrap_sums(Phi, B=4, seed=1, backend="bogus")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
@@ -191,3 +222,27 @@ def test_implicit_gemm_public_api_and_input_validation():
     if not gb.runtime_info()["cuda"]:
         with pytest.raises(RuntimeError):
             gb.bootstrap_sums(Phi, B=4, seed=1, backend="triton")
+
+
+def test_roofline_simulator_and_sass_audit_offline():
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "tools/roofline_sim.py"), "--validate"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "Median APE" in res.stdout
+
+    res2 = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools/sass_audit.py"),
+            "--parse-saved",
+            str(ROOT / "benchmarks/results/v4-sass-sm90.txt"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == 0, res2.stderr

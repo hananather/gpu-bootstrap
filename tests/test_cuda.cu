@@ -112,14 +112,12 @@ static int test_cuda_rao_wu_variants_and_graph(void) {
     }
     CHECK(max_diff <= 1e-5 * max_ref, "CUDA Rao-Wu float32 mismatch vs CPU float64");
 
-    /* Verify record > 0 with index == NULL is safe (no OOB write). */
     CHECK(gb_cuda_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, record, variant, 0, out_graph,
                          NULL, &ms) == GB_OK,
           "record > 0 with index == NULL failed");
     CHECK(memcmp(out_gpu, out_graph, (size_t)B * sizeof(float)) == 0,
           "record > 0 with index == NULL output mismatch");
 
-    /* Verify both resident direct launch (use_graph=0) and CUDA Graph (use_graph=1). */
     for (int ug = 0; ug <= 1; ++ug) {
       CHECK(gb_cuda_rao_wu_create(y32, offset32, scale32, H, B, start, k0, k1, variant, 0, ug,
                                   &h) == GB_OK &&
@@ -133,7 +131,6 @@ static int test_cuda_rao_wu_variants_and_graph(void) {
     }
   }
 
-  /* Verify invalid arguments are cleanly rejected. */
   CHECK(gb_cuda_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, 0,
                        (gb_cuda_rao_wu_variant_t)99, 0, out_gpu, NULL, NULL) == GB_ERR_INVALID_ARG,
         "invalid variant accepted");
@@ -155,7 +152,7 @@ cleanup:
 
 static int test_cuda_iid_variants_and_large_smem(void) {
   int rc = 0;
-  uint32_t R = 3, n = 157, B = 64, start = 4;
+  uint32_t R = 3, n = 157, B = 64, start = 8;
   uint32_t k0 = 0xDEADBEEFu, k1 = 0x11223344u;
   uint64_t st = 2026;
 
@@ -216,7 +213,6 @@ static int test_cuda_iid_variants_and_large_smem(void) {
     free(F); F = NULL;
   }
 
-  /* Verify >48 KB dynamic shared memory opt-in (n = 8192, C = 2 -> 64 KB smem). */
   {
     uint32_t n_big = 8192, B_big = 32;
     F = (float*)malloc((size_t)n_big * 2u * sizeof(float));
@@ -224,8 +220,7 @@ static int test_cuda_iid_variants_and_large_smem(void) {
     CHECK(F && out_gpu, "malloc failed");
     for (size_t i = 0; i < (size_t)n_big * 2u; ++i) F[i] = 0.25f;
     gb_status_t st_big = gb_cuda_iid_moments(F, 1, n_big, 2, B_big, 0, k0, k1, 0,
-                                             GB_CUDA_IID_UNROLLED_SHARED, 256, out_gpu, NULL, NULL);
-    /* Succeeds on GPUs with >= 64 KB opt-in smem (Volta/Ampere/Hopper); gracefully rejected otherwise. */
+                                             GB_CUDA_IID_UNROLLED_SHARED, 0, out_gpu, NULL, NULL);
     CHECK(st_big == GB_OK || st_big == GB_ERR_INVALID_ARG, "unexpected >48KB smem status");
   }
 
@@ -236,6 +231,81 @@ cleanup:
   free(out_gpu);
   free(out_cpu);
   free(F);
+  return rc;
+}
+
+static int test_cuda_implicit_gemm_wmma_and_sharding(void) {
+  int rc = 0;
+  uint32_t n = 512, k = 19, B = 96;
+  double* phi64 = (double*)malloc((size_t)n * k * sizeof(double));
+  float* phi32 = (float*)malloc((size_t)n * k * sizeof(float));
+  double* t_cpu = (double*)malloc((size_t)B * k * sizeof(double));
+  double* t_gpu = (double*)malloc((size_t)B * k * sizeof(double));
+  double* t_sh = (double*)malloc((size_t)B * k * sizeof(double));
+  CHECK(phi64 && phi32 && t_cpu && t_gpu && t_sh, "malloc failed");
+
+  uint64_t st = 4242;
+  for (size_t i = 0; i < (size_t)n * k; ++i) {
+    float v = (float)(2.0 * rand_uniform(&st) - 1.0);
+    phi32[i] = v;
+    phi64[i] = (double)v;
+  }
+
+  const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON, GB_WEIGHT_RADEMACHER};
+  const int bits_arr[3] = {16, 32, 16};
+  for (int s = 0; s < 3; ++s) {
+    gb_gemm_opts_t go = gb_gemm_opts_default();
+    go.scheme = schemes[s];
+    go.bits = bits_arr[s];
+    go.row0 = 7;
+    CHECK(gb_implicit_gemm_cpu(phi64, n, k, B, 2026ULL, &go, t_cpu) == GB_OK, "CPU gemm failed");
+
+    double ms = 0.0;
+    go.accum = GB_ACCUM_COMPENSATED;
+    CHECK(gb_cuda_implicit_gemm(phi32, n, k, B, 2026ULL, &go, t_gpu, &ms) == GB_OK,
+          "CUDA implicit GEMM failed");
+
+    go.col0 = 0;
+    go.accumulate_into_out = 0;
+    CHECK(gb_cuda_implicit_gemm(phi32, 256, k, B, 2026ULL, &go, t_sh, &ms) == GB_OK,
+          "CUDA shard 0 failed");
+    go.col0 = 256;
+    go.accumulate_into_out = 1;
+    CHECK(gb_cuda_implicit_gemm(phi32 + (size_t)256 * k, n - 256, k, B, 2026ULL, &go, t_sh, &ms) ==
+              GB_OK,
+          "CUDA shard 1 failed");
+
+    double mr = 1e-12, md = 0.0, ms_d = 0.0;
+    for (size_t i = 0; i < (size_t)B * k; ++i) {
+      double a = fabs(t_cpu[i]);
+      double d = fabs(t_gpu[i] - t_cpu[i]);
+      double ds = fabs(t_sh[i] - t_cpu[i]);
+      if (a > mr) mr = a;
+      if (d > md) md = d;
+      if (ds > ms_d) ms_d = ds;
+    }
+    CHECK(md <= 1e-4 * mr && ms_d <= 1e-4 * mr, "CUDA WMMA implicit GEMM mismatch vs CPU");
+
+    /* Exact fp64 path. */
+    go.col0 = 0;
+    go.accumulate_into_out = 0;
+    go.accum = GB_ACCUM_FP64;
+    CHECK(gb_cuda_implicit_gemm(phi32, n, k, B, 2026ULL, &go, t_gpu, &ms) == GB_OK,
+          "CUDA fp64 implicit GEMM failed");
+    md = 0.0;
+    for (size_t i = 0; i < (size_t)B * k; ++i) {
+      double d = fabs(t_gpu[i] - t_cpu[i]);
+      if (d > md) md = d;
+    }
+    CHECK(md <= 1e-11 * mr, "CUDA fp64 implicit GEMM mismatch vs CPU fp64");
+  }
+
+cleanup:
+  free(t_sh);
+  free(t_gpu);
+  free(t_cpu);
+  free(phi32);
+  free(phi64);
   return rc;
 }
 
@@ -250,6 +320,7 @@ int main(void) {
 
   RUN_TEST(test_cuda_rao_wu_variants_and_graph);
   RUN_TEST(test_cuda_iid_variants_and_large_smem);
+  RUN_TEST(test_cuda_implicit_gemm_wmma_and_sharding);
 
   printf("CUDA Summary: %d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

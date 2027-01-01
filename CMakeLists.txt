@@ -33,7 +33,7 @@ if(GPU_BOOTSTRAP_CUDA)
   enable_language(CUDA)
   set(CMAKE_CUDA_STANDARD 17)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-  list(APPEND GB_SOURCES src/cuda/rao_wu.cu src/cuda/iid.cu)
+  list(APPEND GB_SOURCES src/cuda/rao_wu.cu src/cuda/iid.cu src/cuda/implicit_gemm.cu)
 endif()
 
 add_library(gpubootstrap SHARED ${GB_SOURCES})

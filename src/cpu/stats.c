@@ -1,9 +1,10 @@
 /*
- * Exact statistical estimators and confidence intervals in C11.
+ * Exact statistical estimators and O(B) confidence intervals in C11.
  *
  * Implements correlation from 5 sufficient sums, centered O(n) leave-one-out
- * jackknife, Hyndman-Fan type 7 linear quantiles (matching SciPy 1.18), and
- * standard, percentile, and BCa confidence intervals (Efron & Tibshirani 1993).
+ * jackknife, Hyndman-Fan type 7 linear quantiles (matching SciPy 1.18) via O(B)
+ * Floyd-Rivest selection (zero full O(B log B) sort), and standard, percentile,
+ * and BCa confidence intervals (Efron & Tibshirani 1993).
  */
 
 #include "gpu_bootstrap.h"
@@ -75,27 +76,133 @@ static double normal_ppf(double p) {
   return x;
 }
 
-/* Total order comparator (NaN-safe for qsort). */
-static int cmp_double(const void* a, const void* b) {
-  double x = *(const double*)a;
-  double y = *(const double*)b;
-  if (isnan(x) || isnan(y)) return (int)isnan(x) - (int)isnan(y);
-  return (x > y) - (x < y);
+static inline void swap_double(double* x, double* y) {
+  double t = *x;
+  *x = *y;
+  *y = t;
 }
 
-/* Hyndman & Fan type 7 linear quantile matching scipy.stats.quantile 1.18. */
-static double sorted_quantile(const double* ordered, int64_t B, double p) {
-  if (isnan(p)) return NAN;
-  if (p <= 0.0) return ordered[0];
-  if (p >= 1.0) return ordered[B - 1];
+/*
+ * Exact O(B) Floyd-Rivest selection (Algorithm 489, CACM 1975) on finite doubles.
+ * Rearranges a[left..right] so that a[k] holds the exact k-th order statistic,
+ * with a[left..k-1] <= a[k] <= a[k+1..right].
+ */
+static void select_kth(double* a, int64_t left, int64_t right, int64_t k) {
+  while (right > left) {
+    if (right - left > 600) {
+      double n = (double)(right - left + 1);
+      double i = (double)(k - left + 1);
+      double z = log(n);
+      double s = 0.5 * exp(2.0 * z / 3.0);
+      double sd = 0.5 * sqrt(z * s * (n - s) / n) * ((i - n * 0.5 < 0.0) ? -1.0 : 1.0);
+      int64_t new_left = (int64_t)floor((double)k - i * s / n + sd);
+      int64_t new_right = (int64_t)floor((double)k + (n - i) * s / n + sd);
+      if (new_left < left) new_left = left;
+      if (new_right > right) new_right = right;
+      if (new_left > k) new_left = k;
+      if (new_right < k) new_right = k;
+      if (new_left > left || new_right < right) {
+        select_kth(a, new_left, new_right, k);
+      }
+    }
+    double t = a[k];
+    int64_t i = left;
+    int64_t j = right;
+    swap_double(&a[left], &a[k]);
+    if (a[right] > t) swap_double(&a[right], &a[left]);
+    while (i < j) {
+      swap_double(&a[i], &a[j]);
+      ++i;
+      --j;
+      while (a[i] < t) ++i;
+      while (a[j] > t) --j;
+    }
+    if (a[left] == t) {
+      swap_double(&a[left], &a[j]);
+    } else {
+      ++j;
+      swap_double(&a[j], &a[right]);
+    }
+    if (j <= k) left = j + 1;
+    if (k <= j) right = j - 1;
+  }
+}
+
+typedef struct {
+  int64_t lo;
+  int64_t hi;
+  double g;
+  double* dst;
+} quantile_req_t;
+
+static void init_quantile_req(quantile_req_t* req, int64_t B, double p, double* dst) {
+  req->dst = dst;
+  if (isnan(p)) {
+    req->lo = -1;
+    req->hi = -1;
+    req->g = NAN;
+    return;
+  }
+  if (p <= 0.0) {
+    req->lo = 0;
+    req->hi = 0;
+    req->g = 0.0;
+    return;
+  }
+  if (p >= 1.0) {
+    req->lo = B - 1;
+    req->hi = B - 1;
+    req->g = 0.0;
+    return;
+  }
+  /* Hyndman & Fan type 7 linear quantile matching scipy.stats.quantile 1.18. */
   double jg = p * (double)B + (1.0 - p);
   double fl = floor(jg);
   int64_t j = (int64_t)fl - 1;
-  double g = (j < 0) ? 0.0 : (jg - fl);
-  int64_t lo = j < 0 ? 0 : (j >= B ? B - 1 : j);
-  int64_t hi = (j + 1) < 0 ? 0 : ((j + 1) >= B ? B - 1 : (j + 1));
-  if (lo == hi) return ordered[lo];
-  return (1.0 - g) * ordered[lo] + g * ordered[hi];
+  req->g = (j < 0) ? 0.0 : (jg - fl);
+  req->lo = j < 0 ? 0 : (j >= B ? B - 1 : j);
+  req->hi = (j + 1) < 0 ? 0 : ((j + 1) >= B ? B - 1 : (j + 1));
+}
+
+/* Evaluate up to 4 Hyndman-Fan type 7 quantiles in O(B) time via ordered selection. */
+static void eval_quantiles_linear(double* buf, int64_t B, quantile_req_t* reqs, int count) {
+  /* Insertion-sort the <= 4 requests by ascending `lo` so each select narrows [left, B - 1]. */
+  for (int i = 1; i < count; ++i) {
+    quantile_req_t key = reqs[i];
+    int j = i - 1;
+    while (j >= 0 && reqs[j].lo > key.lo) {
+      reqs[j + 1] = reqs[j];
+      --j;
+    }
+    reqs[j + 1] = key;
+  }
+
+  int64_t left = 0;
+  int64_t last_lo = -1;
+  for (int i = 0; i < count; ++i) {
+    if (reqs[i].lo < 0) {
+      *reqs[i].dst = NAN;
+      continue;
+    }
+    int64_t lo = reqs[i].lo;
+    int64_t hi = reqs[i].hi;
+    if (lo != last_lo) {
+      select_kth(buf, left, B - 1, lo);
+      last_lo = lo;
+      left = lo + 1;
+    }
+    double v_lo = buf[lo];
+    if (hi == lo) {
+      *reqs[i].dst = v_lo;
+    } else {
+      /* Since buf[lo+1..B-1] holds the exact multiset ordered[lo+1..B-1], min is ordered[hi]. */
+      double v_hi = buf[hi];
+      for (int64_t m = hi + 1; m < B; ++m) {
+        if (buf[m] < v_hi) v_hi = buf[m];
+      }
+      *reqs[i].dst = (1.0 - reqs[i].g) * v_lo + reqs[i].g * v_hi;
+    }
+  }
 }
 
 static inline double corr_from_5sums(double sx, double sy, double sxx, double syy, double sxy,
@@ -170,28 +277,29 @@ gb_status_t gb_intervals_from_replicates(const double* replicates, int64_t B, do
   }
   if (out_bca && (!jackknife || n < 2)) return GB_ERR_INVALID_ARG;
 
+  /* Single O(B) pass validates finiteness and gathers mean + BCa lt/le counts. */
+  double mean = 0.0;
+  int64_t lt = 0, le = 0;
   for (int64_t b = 0; b < B; ++b) {
-    if (!isfinite(replicates[b])) return GB_ERR_INVALID_ARG;
+    double v = replicates[b];
+    if (!isfinite(v)) return GB_ERR_INVALID_ARG;
+    mean += v;
+    if (v < theta) ++lt;
+    if (v <= theta) ++le;
   }
+  mean /= (double)B;
+
   if (out_bca) {
     for (int64_t i = 0; i < n; ++i) {
       if (!isfinite(jackknife[i])) return GB_ERR_INVALID_ARG;
     }
   }
 
-  double* ordered = (double*)malloc((size_t)B * sizeof(double));
-  if (!ordered) return GB_ERR_ALLOC;
-  memcpy(ordered, replicates, (size_t)B * sizeof(double));
-  qsort(ordered, (size_t)B, sizeof(double), cmp_double);
-
   /* Standard (normal) interval: theta +/- z_{1 - alpha/2} * se_boot (ddof = 1). */
   if (out_std) {
-    double mean = 0.0;
-    for (int64_t b = 0; b < B; ++b) mean += ordered[b];
-    mean /= (double)B;
     double ss = 0.0;
     for (int64_t b = 0; b < B; ++b) {
-      double d = ordered[b] - mean;
+      double d = replicates[b] - mean;
       ss += d * d;
     }
     double se = sqrt(ss / (double)(B - 1));
@@ -200,21 +308,19 @@ gb_status_t gb_intervals_from_replicates(const double* replicates, int64_t B, do
     out_std[1] = theta + z_hi * se;
   }
 
-  /* Percentile interval. */
+  if (!out_pct && !out_bca) return GB_OK;
+
+  quantile_req_t reqs[4];
+  int nreqs = 0;
+
   if (out_pct) {
-    out_pct[0] = sorted_quantile(ordered, B, 0.5 * alpha);
-    out_pct[1] = sorted_quantile(ordered, B, 1.0 - 0.5 * alpha);
+    init_quantile_req(&reqs[nreqs++], B, 0.5 * alpha, &out_pct[0]);
+    init_quantile_req(&reqs[nreqs++], B, 1.0 - 0.5 * alpha, &out_pct[1]);
   }
 
   /* BCa interval (Efron & Tibshirani 1993, eq. 14.15; tie-averaged p0 as in SciPy). */
   if (out_bca) {
-    int64_t lt = 0, le = 0;
-    for (int64_t b = 0; b < B; ++b) {
-      if (ordered[b] < theta) ++lt;
-      if (ordered[b] <= theta) ++le;
-    }
     double p0 = (double)(lt + le) / (2.0 * (double)B);
-
     double a1, a2;
     if (p0 <= 0.0) {
       a1 = a2 = 0.0;
@@ -249,10 +355,14 @@ gb_status_t gb_intervals_from_replicates(const double* replicates, int64_t B, do
       a1 = bca_corrected_prob(z0, a, z_lo);
       a2 = bca_corrected_prob(z0, a, -z_lo);
     }
-    out_bca[0] = sorted_quantile(ordered, B, a1);
-    out_bca[1] = sorted_quantile(ordered, B, a2);
+    init_quantile_req(&reqs[nreqs++], B, a1, &out_bca[0]);
+    init_quantile_req(&reqs[nreqs++], B, a2, &out_bca[1]);
   }
 
-  free(ordered);
+  double* buf = (double*)malloc((size_t)B * sizeof(double));
+  if (!buf) return GB_ERR_ALLOC;
+  memcpy(buf, replicates, (size_t)B * sizeof(double));
+  eval_quantiles_linear(buf, B, reqs, nreqs);
+  free(buf);
   return GB_OK;
 }

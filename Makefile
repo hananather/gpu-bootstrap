@@ -1,4 +1,4 @@
-# Native build for gpu-bootstrap (C11/OpenMP/AVX-512 + Apple Metal + optional CUDA).
+# Native build for gpu-bootstrap (C11/OpenMP/GCD/NEON/AVX + Apple Metal + optional CUDA).
 #
 # Usage:
 #   make              # Build libgpubootstrap.{so,dylib} and libgpubootstrap.a
@@ -49,7 +49,7 @@ ifeq ($(USE_CUDA),1)
   CUDA_ARCH     ?= sm_90
   CFLAGS_COMMON += -DGPU_BOOTSTRAP_HAS_CUDA
   NVCCFLAGS     := -O3 -std=c++17 -arch=$(CUDA_ARCH) -Iinclude --compiler-options -fPIC
-  CUDA_OBJS     := $(BUILD_DIR)/cuda_rao_wu.o $(BUILD_DIR)/cuda_iid.o
+  CUDA_OBJS     := $(BUILD_DIR)/cuda_rao_wu.o $(BUILD_DIR)/cuda_iid.o $(BUILD_DIR)/cuda_implicit_gemm.o
   LIB_OBJS      += $(CUDA_OBJS)
   LIBS          += -lcudart -lstdc++
   LINK_CC       := $(NVCC)
@@ -68,7 +68,7 @@ lib: $(SHLIB) $(STLIB)
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/cpu_%.o: src/cpu/%.c include/gpu_bootstrap.h include/philox_cpu.h | $(BUILD_DIR)
+$(BUILD_DIR)/cpu_%.o: src/cpu/%.c src/cpu/parallel.h include/gpu_bootstrap.h include/philox_cpu.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS_COMMON) -c $< -o $@
 
 ifeq ($(UNAME_S),Darwin)
