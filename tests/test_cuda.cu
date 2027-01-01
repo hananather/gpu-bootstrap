@@ -244,60 +244,63 @@ static int test_cuda_implicit_gemm_wmma_and_sharding(void) {
   double* t_sh = (double*)malloc((size_t)B * k * sizeof(double));
   CHECK(phi64 && phi32 && t_cpu && t_gpu && t_sh, "malloc failed");
 
-  uint64_t st = 4242;
-  for (size_t i = 0; i < (size_t)n * k; ++i) {
-    float v = (float)(2.0 * rand_uniform(&st) - 1.0);
-    phi32[i] = v;
-    phi64[i] = (double)v;
-  }
-
-  const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON, GB_WEIGHT_RADEMACHER};
-  const int bits_arr[3] = {16, 32, 16};
-  for (int s = 0; s < 3; ++s) {
-    gb_gemm_opts_t go = gb_gemm_opts_default();
-    go.scheme = schemes[s];
-    go.bits = bits_arr[s];
-    go.row0 = 7;
-    CHECK(gb_implicit_gemm_cpu(phi64, n, k, B, 2026ULL, &go, t_cpu) == GB_OK, "CPU gemm failed");
-
-    double ms = 0.0;
-    go.accum = GB_ACCUM_COMPENSATED;
-    CHECK(gb_cuda_implicit_gemm(phi32, n, k, B, 2026ULL, &go, t_gpu, &ms) == GB_OK,
-          "CUDA implicit GEMM failed");
-
-    go.col0 = 0;
-    go.accumulate_into_out = 0;
-    CHECK(gb_cuda_implicit_gemm(phi32, 256, k, B, 2026ULL, &go, t_sh, &ms) == GB_OK,
-          "CUDA shard 0 failed");
-    go.col0 = 256;
-    go.accumulate_into_out = 1;
-    CHECK(gb_cuda_implicit_gemm(phi32 + (size_t)256 * k, n - 256, k, B, 2026ULL, &go, t_sh, &ms) ==
-              GB_OK,
-          "CUDA shard 1 failed");
-
-    double mr = 1e-12, md = 0.0, ms_d = 0.0;
-    for (size_t i = 0; i < (size_t)B * k; ++i) {
-      double a = fabs(t_cpu[i]);
-      double d = fabs(t_gpu[i] - t_cpu[i]);
-      double ds = fabs(t_sh[i] - t_cpu[i]);
-      if (a > mr) mr = a;
-      if (d > md) md = d;
-      if (ds > ms_d) ms_d = ds;
+  {
+    uint64_t st = 4242;
+    for (size_t i = 0; i < (size_t)n * k; ++i) {
+      float v = (float)(2.0 * rand_uniform(&st) - 1.0);
+      phi32[i] = v;
+      phi64[i] = (double)v;
     }
-    CHECK(md <= 1e-4 * mr && ms_d <= 1e-4 * mr, "CUDA WMMA implicit GEMM mismatch vs CPU");
 
-    /* Exact fp64 path. */
-    go.col0 = 0;
-    go.accumulate_into_out = 0;
-    go.accum = GB_ACCUM_FP64;
-    CHECK(gb_cuda_implicit_gemm(phi32, n, k, B, 2026ULL, &go, t_gpu, &ms) == GB_OK,
-          "CUDA fp64 implicit GEMM failed");
-    md = 0.0;
-    for (size_t i = 0; i < (size_t)B * k; ++i) {
-      double d = fabs(t_gpu[i] - t_cpu[i]);
-      if (d > md) md = d;
+    const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON,
+                                           GB_WEIGHT_RADEMACHER};
+    const int bits_arr[3] = {16, 32, 16};
+    for (int s = 0; s < 3; ++s) {
+      gb_gemm_opts_t go = gb_gemm_opts_default();
+      go.scheme = schemes[s];
+      go.bits = bits_arr[s];
+      go.row0 = 7;
+      CHECK(gb_implicit_gemm_cpu(phi64, n, k, B, 2026ULL, &go, t_cpu) == GB_OK, "CPU gemm failed");
+
+      double ms = 0.0;
+      go.accum = GB_ACCUM_COMPENSATED;
+      CHECK(gb_cuda_implicit_gemm(phi32, n, k, B, 2026ULL, &go, t_gpu, &ms) == GB_OK,
+            "CUDA implicit GEMM failed");
+
+      go.col0 = 0;
+      go.accumulate_into_out = 0;
+      CHECK(gb_cuda_implicit_gemm(phi32, 256, k, B, 2026ULL, &go, t_sh, &ms) == GB_OK,
+            "CUDA shard 0 failed");
+      go.col0 = 256;
+      go.accumulate_into_out = 1;
+      CHECK(gb_cuda_implicit_gemm(phi32 + (size_t)256 * k, n - 256, k, B, 2026ULL, &go, t_sh,
+                                  &ms) == GB_OK,
+            "CUDA shard 1 failed");
+
+      double mr = 1e-12, md = 0.0, ms_d = 0.0;
+      for (size_t i = 0; i < (size_t)B * k; ++i) {
+        double a = fabs(t_cpu[i]);
+        double d = fabs(t_gpu[i] - t_cpu[i]);
+        double ds = fabs(t_sh[i] - t_cpu[i]);
+        if (a > mr) mr = a;
+        if (d > md) md = d;
+        if (ds > ms_d) ms_d = ds;
+      }
+      CHECK(md <= 1e-4 * mr && ms_d <= 1e-4 * mr, "CUDA WMMA implicit GEMM mismatch vs CPU");
+
+      /* Exact fp64 path. */
+      go.col0 = 0;
+      go.accumulate_into_out = 0;
+      go.accum = GB_ACCUM_FP64;
+      CHECK(gb_cuda_implicit_gemm(phi32, n, k, B, 2026ULL, &go, t_gpu, &ms) == GB_OK,
+            "CUDA fp64 implicit GEMM failed");
+      md = 0.0;
+      for (size_t i = 0; i < (size_t)B * k; ++i) {
+        double d = fabs(t_gpu[i] - t_cpu[i]);
+        if (d > md) md = d;
+      }
+      CHECK(md <= 1e-11 * mr, "CUDA fp64 implicit GEMM mismatch vs CPU fp64");
     }
-    CHECK(md <= 1e-11 * mr, "CUDA fp64 implicit GEMM mismatch vs CPU fp64");
   }
 
 cleanup:
