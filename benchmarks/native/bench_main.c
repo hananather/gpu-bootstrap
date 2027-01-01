@@ -6,9 +6,10 @@
  *   ./build/bench_cpu --quick  # Short smoke benchmark (suitable for CI)
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "gpu_bootstrap.h"
 
-#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,11 @@
 
 static double now_ms(void) {
   struct timespec ts;
+#ifdef CLOCK_MONOTONIC
   clock_gettime(CLOCK_MONOTONIC, &ts);
+#else
+  timespec_get(&ts, TIME_UTC);
+#endif
   return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
 }
 
@@ -28,18 +33,31 @@ static uint64_t splitmix64(uint64_t* state) {
   return z ^ (z >> 31);
 }
 
+static void* xmalloc(size_t bytes) {
+  void* p = malloc(bytes);
+  if (!p) {
+    fprintf(stderr, "error: out of memory allocating %zu bytes\n", bytes);
+    exit(1);
+  }
+  return p;
+}
+
+static double safe_rate(double work, double ms) {
+  return (ms > 0.0) ? (work / (ms * 1e6)) : 0.0;
+}
+
 static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeats) {
   int64_t n = H * n_per_stratum;
   int64_t draws = n - H;
 
-  int64_t* off64 = (int64_t*)malloc((size_t)(H + 1) * sizeof(int64_t));
-  uint32_t* off32 = (uint32_t*)malloc((size_t)(H + 1) * sizeof(uint32_t));
-  double* y64 = (double*)malloc((size_t)n * sizeof(double));
-  float* y32 = (float*)malloc((size_t)n * sizeof(float));
-  double* sc64 = (double*)malloc((size_t)H * sizeof(double));
-  float* sc32 = (float*)malloc((size_t)H * sizeof(float));
-  double* out64 = (double*)malloc((size_t)B * sizeof(double));
-  float* out32 = (float*)malloc((size_t)B * sizeof(float));
+  int64_t* off64 = (int64_t*)xmalloc((size_t)(H + 1) * sizeof(int64_t));
+  uint32_t* off32 = (uint32_t*)xmalloc((size_t)(H + 1) * sizeof(uint32_t));
+  double* y64 = (double*)xmalloc((size_t)n * sizeof(double));
+  float* y32 = (float*)xmalloc((size_t)n * sizeof(float));
+  double* sc64 = (double*)xmalloc((size_t)H * sizeof(double));
+  float* sc32 = (float*)xmalloc((size_t)H * sizeof(float));
+  double* out64 = (double*)xmalloc((size_t)B * sizeof(double));
+  float* out32 = (float*)xmalloc((size_t)B * sizeof(float));
 
   uint64_t st = 42;
   off64[0] = 0;
@@ -50,30 +68,31 @@ static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeat
     sc64[h] = 10.0 / (double)(n_per_stratum - 1);
     sc32[h] = (float)sc64[h];
     for (int64_t i = off64[h]; i < off64[h + 1]; ++i) {
-      double v = (double)(splitmix64(&st) >> 11) * (1.0 / 9007199254740992.0) - 0.5;
+      double v = (double)(splitmix64(&st) >> 11) * 0x1.0p-53 - 0.5;
       y64[i] = v;
       y32[i] = (float)v;
     }
   }
 
   double best_sc = 1e30, best_si = 1e30, best_mtl = 1e30;
+  int mtl_ok = 0;
   for (int r = 0; r < repeats; ++r) {
     double t0 = now_ms();
-    gb_rao_wu_cpu(y64, off64, sc64, H, B, 0, 1u, 2u, 0, 0, out64, NULL);
+    if (gb_rao_wu_cpu(y64, off64, sc64, H, B, 0, 1u, 2u, 0, 0, out64, NULL) != GB_OK) exit(1);
     double dt = now_ms() - t0;
     if (dt < best_sc) best_sc = dt;
 
     t0 = now_ms();
-    gb_rao_wu_cpu_simd(y64, off64, sc64, H, B, 0, 1u, 2u, 0, 0, out64, NULL);
+    if (gb_rao_wu_cpu_simd(y64, off64, sc64, H, B, 0, 1u, 2u, 0, 0, out64, NULL) != GB_OK) exit(1);
     dt = now_ms() - t0;
     if (dt < best_si) best_si = dt;
 
     if (gb_metal_available()) {
       double gpu_ms = 0.0;
       if (gb_metal_rao_wu(y32, off32, sc32, (uint32_t)H, (uint32_t)B, 0, 1u, 2u, 0, 128, out32,
-                          NULL, &gpu_ms) == GB_OK &&
-          gpu_ms < best_mtl) {
-        best_mtl = gpu_ms;
+                          NULL, &gpu_ms) == GB_OK) {
+        mtl_ok = 1;
+        if (gpu_ms < best_mtl) best_mtl = gpu_ms;
       }
     }
   }
@@ -81,10 +100,10 @@ static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeat
   double total_draws = (double)B * (double)draws;
   printf("  Rao-Wu (n=%-6lld H=%-3lld B=%-6lld) | CPU scalar: %7.2f ms (%5.2f Gdraws/s) | "
          "CPU SIMD: %7.2f ms (%5.2f Gdraws/s)",
-         (long long)n, (long long)H, (long long)B, best_sc, total_draws / (best_sc * 1e6), best_si,
-         total_draws / (best_si * 1e6));
-  if (gb_metal_available()) {
-    printf(" | Metal GPU: %7.2f ms (%5.2f Gdraws/s)", best_mtl, total_draws / (best_mtl * 1e6));
+         (long long)n, (long long)H, (long long)B, best_sc, safe_rate(total_draws, best_sc),
+         best_si, safe_rate(total_draws, best_si));
+  if (mtl_ok) {
+    printf(" | Metal GPU: %7.2f ms (%5.2f Gdraws/s)", best_mtl, safe_rate(total_draws, best_mtl));
   }
   printf("\n");
 
@@ -99,24 +118,26 @@ static void bench_rao_wu(int64_t H, int64_t n_per_stratum, int64_t B, int repeat
 }
 
 static void bench_implicit_gemm(int64_t n, int64_t k, int64_t B, int repeats) {
-  double* Phi = (double*)malloc((size_t)(n * k) * sizeof(double));
-  double* out = (double*)malloc((size_t)(B * k) * sizeof(double));
+  double* Phi = (double*)xmalloc((size_t)(n * k) * sizeof(double));
+  double* out = (double*)xmalloc((size_t)(B * k) * sizeof(double));
   uint64_t st = 77;
   for (int64_t i = 0; i < n * k; ++i) {
-    Phi[i] = (double)(splitmix64(&st) >> 11) * (1.0 / 9007199254740992.0) - 0.5;
+    Phi[i] = (double)(splitmix64(&st) >> 11) * 0x1.0p-53 - 0.5;
   }
+
+  gb_gemm_opts_t op = gb_gemm_opts_default();
+  gb_gemm_opts_t orad = gb_gemm_opts_default();
+  orad.scheme = GB_WEIGHT_RADEMACHER;
 
   double best_pois = 1e30, best_rad = 1e30;
   for (int r = 0; r < repeats; ++r) {
     double t0 = now_ms();
-    gb_implicit_gemm_cpu(Phi, n, k, B, 2026ULL, GB_WEIGHT_POISSON, 16, 10, 0, GB_ACCUM_FP64, 64, 0,
-                         0, out);
+    if (gb_implicit_gemm_cpu(Phi, n, k, B, 2026ULL, &op, out) != GB_OK) exit(1);
     double dt = now_ms() - t0;
     if (dt < best_pois) best_pois = dt;
 
     t0 = now_ms();
-    gb_implicit_gemm_cpu(Phi, n, k, B, 2026ULL, GB_WEIGHT_RADEMACHER, 16, 10, 0, GB_ACCUM_FP64, 64,
-                         0, 0, out);
+    if (gb_implicit_gemm_cpu(Phi, n, k, B, 2026ULL, &orad, out) != GB_OK) exit(1);
     dt = now_ms() - t0;
     if (dt < best_rad) best_rad = dt;
   }
@@ -124,15 +145,26 @@ static void bench_implicit_gemm(int64_t n, int64_t k, int64_t B, int repeats) {
   double flops = 2.0 * (double)B * (double)n * (double)k;
   printf("  T=W*Phi (n=%-6lld k=%-2lld B=%-5lld) | Poisson16:  %7.2f ms (%5.2f GFLOP/s)  | "
          "Rademacher: %7.2f ms (%5.2f GFLOP/s)\n",
-         (long long)n, (long long)k, (long long)B, best_pois, flops / (best_pois * 1e6), best_rad,
-         flops / (best_rad * 1e6));
+         (long long)n, (long long)k, (long long)B, best_pois, safe_rate(flops, best_pois), best_rad,
+         safe_rate(flops, best_rad));
 
   free(out);
   free(Phi);
 }
 
 int main(int argc, char** argv) {
-  int quick = (argc > 1 && strcmp(argv[1], "--quick") == 0);
+  int quick = 0;
+  if (argc > 1) {
+    if (strcmp(argv[1], "--quick") == 0) {
+      quick = 1;
+    } else if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
+      printf("Usage: %s [--quick]\n", argv[0]);
+      return 0;
+    } else {
+      fprintf(stderr, "Unknown option: %s\nUsage: %s [--quick]\n", argv[1], argv[0]);
+      return 2;
+    }
+  }
 
   printf("gpu-bootstrap native benchmark\n");
   printf("  OpenMP: %s | Threads: %d | AVX-512 bits: %d | Metal: %s (%s)\n\n",

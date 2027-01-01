@@ -2,36 +2,48 @@
  * CUDA kernels and native C host API for the stratified Rao-Wu survey bootstrap.
  *
  * Kernels:
- *   - rao_wu_philox             ("block"): one thread block per replicate
- *   - rao_wu_philox_warp        ("warp"):  one 32-lane warp per replicate
+ *   - rao_wu_philox             ("block"):       one thread block per replicate
+ *   - rao_wu_philox_warp        ("warp"):        one 32-lane warp per replicate
  *   - rao_wu_philox_warp_shared ("warp_shared"): stages ytilde in shared memory
  *
  * Host runtime wrappers (under #ifndef __CUDACC_RTC__) compile directly with nvcc
- * with zero Python dependency, including resident CUDA Graph execution.
+ * with zero Python dependency, including dynamic >48 KB shared memory opt-in and
+ * resident CUDA Graph execution.
  */
 
 #include "philox_cuda.cuh"
 
+enum {
+  CFG_H = 0,
+  CFG_START = 1,
+  CFG_K0 = 2,
+  CFG_K1 = 3,
+  CFG_DRAWS = 4,
+  CFG_RECORD = 5,
+  CFG_B = 6,
+  CFG_LEN = 7,
+};
+
 /*
  * Thread t of the T threads collaborating on replicate b computes its partial
- * contribution to t*_b - t. cfg holds [H, start, k0, k1, n - H, record, B].
+ * contribution to t*_b - t.
  */
 __device__ __forceinline__ float thread_sum(const float* y, const unsigned* offset,
                                             const float* scale, const unsigned* cfg,
                                             unsigned b, unsigned t, unsigned T,
                                             unsigned* index) {
-  unsigned H = cfg[0], replicate = cfg[1] + b, draws = cfg[4];
-  bool record = b < cfg[5];
-  uint2 key = make_uint2(cfg[2], cfg[3]);
+  unsigned H = cfg[CFG_H], replicate = cfg[CFG_START] + b, draws = cfg[CFG_DRAWS];
+  bool record = b < cfg[CFG_RECORD];
+  uint2 key = make_uint2(cfg[CFG_K0], cfg[CFG_K1]);
   float acc = 0.0f;
   for (unsigned h = 0; h < H; ++h) {
     unsigned first = offset[h], n_h = offset[h + 1] - first;
     if (n_h < 2) continue;
     unsigned m = n_h - 1, threshold = (0u - n_h) % n_h; /* (2^32 - n_h) mod n_h */
     float part = 0.0f;
-    for (unsigned q = t; 4 * q < m; q += T) {
+    for (unsigned q = t; 4ull * q < (unsigned long long)m; q += T) {
       uint4 words = philox(make_uint4(q, replicate, h, 0u), key);
-      for (unsigned e = 0; e < 4 && 4 * q + e < m; ++e) {
+      for (unsigned e = 0; e < 4 && 4ull * q + e < (unsigned long long)m; ++e) {
         unsigned long long product = (unsigned long long)philox_word(words, e) * n_h;
         for (unsigned r = 1; (unsigned)product < threshold; ++r) {
           product =
@@ -39,7 +51,9 @@ __device__ __forceinline__ float thread_sum(const float* y, const unsigned* offs
         }
         unsigned i = (unsigned)(product >> 32);
         part += y[first + i];
-        if (record) index[b * draws + first - h + 4 * q + e] = i;
+        if (record) {
+          index[(size_t)b * (size_t)draws + (size_t)(first - h) + (size_t)4 * q + e] = i;
+        }
       }
     }
     acc += scale[h] * part;
@@ -66,7 +80,7 @@ extern "C" __global__ void rao_wu_philox_warp(const float* y, const unsigned* of
                                               float* out, unsigned* index) {
   unsigned lane = threadIdx.x % 32;
   unsigned b = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-  if (b >= cfg[6]) return;
+  if (b >= cfg[CFG_B]) return;
   float acc = warp_sum(thread_sum(y, offset, scale, cfg, b, lane, 32, index));
   if (lane == 0) out[b] = acc;
 }
@@ -75,11 +89,12 @@ extern "C" __global__ void rao_wu_philox_warp_shared(const float* y, const unsig
                                                      const float* scale, const unsigned* cfg,
                                                      float* out, unsigned* index) {
   extern __shared__ float ys[];
-  for (unsigned i = threadIdx.x; i < cfg[4] + cfg[0]; i += blockDim.x) ys[i] = y[i];
+  unsigned n = cfg[CFG_DRAWS] + cfg[CFG_H];
+  for (unsigned i = threadIdx.x; i < n; i += blockDim.x) ys[i] = y[i];
   __syncthreads();
   unsigned lane = threadIdx.x % 32;
   unsigned b = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-  if (b >= cfg[6]) return;
+  if (b >= cfg[CFG_B]) return;
   float acc = warp_sum(thread_sum(ys, offset, scale, cfg, b, lane, 32, index));
   if (lane == 0) out[b] = acc;
 }
@@ -89,39 +104,98 @@ extern "C" __global__ void rao_wu_philox_warp_shared(const float* y, const unsig
 #include "gpu_bootstrap.h"
 
 #include <cuda_runtime.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-static void launch_rao_wu_kernel(int variant, unsigned B, unsigned n, unsigned block_size,
-                                 const float* d_y, const unsigned* d_offset, const float* d_scale,
-                                 const unsigned* d_cfg, float* d_out, unsigned* d_index,
-                                 cudaStream_t stream) {
+#define CUDA_TRY(expr, err_status)                                                         \
+  do {                                                                                     \
+    if ((expr) != cudaSuccess) {                                                           \
+      status = (err_status);                                                               \
+      goto cleanup;                                                                        \
+    }                                                                                      \
+  } while (0)
+
+static gb_status_t configure_dynamic_smem(const void* fn, size_t smem) {
+  if (smem == 0) return GB_OK;
+  int dev = 0, max_optin = 0;
+  cudaFuncAttributes attr;
+  if (cudaGetDevice(&dev) != cudaSuccess ||
+      cudaDeviceGetAttribute(&max_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) !=
+          cudaSuccess ||
+      cudaFuncGetAttributes(&attr, fn) != cudaSuccess) {
+    return GB_ERR_RUNTIME;
+  }
+  if ((size_t)max_optin <= attr.sharedSizeBytes) return GB_ERR_INVALID_ARG;
+  size_t limit = (size_t)max_optin - attr.sharedSizeBytes;
+  if (smem > limit) return GB_ERR_INVALID_ARG;
+  if (smem > 49152u) {
+    if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)limit) !=
+        cudaSuccess) {
+      return GB_ERR_RUNTIME;
+    }
+  }
+  return GB_OK;
+}
+
+static gb_status_t validate_rao_wu_cuda(const float* ytilde, const uint32_t* offset,
+                                        const float* scale, uint32_t H, uint32_t B,
+                                        gb_cuda_rao_wu_variant_t variant, uint32_t* block_size_io,
+                                        uint32_t* n_out) {
+  if (!ytilde || !offset || !scale || H == 0 || B == 0) return GB_ERR_INVALID_ARG;
+  if (variant < GB_CUDA_RAO_WU_BLOCK || variant > GB_CUDA_RAO_WU_WARP_SHARED) {
+    return GB_ERR_INVALID_ARG;
+  }
+  uint32_t bs = *block_size_io;
+  if (bs == 0) bs = (variant == GB_CUDA_RAO_WU_BLOCK) ? 128u : 256u;
+  if (bs % 32u != 0 || bs > 1024u) return GB_ERR_INVALID_ARG;
+  if (variant == GB_CUDA_RAO_WU_BLOCK && B > 2147483647u) return GB_ERR_INVALID_ARG;
+  if (offset[0] != 0) return GB_ERR_INVALID_ARG;
+  for (uint32_t h = 0; h < H; ++h) {
+    if (offset[h + 1] <= offset[h]) return GB_ERR_INVALID_ARG;
+  }
+  *block_size_io = bs;
+  *n_out = offset[H];
+  return GB_OK;
+}
+
+static cudaError_t launch_rao_wu_kernel(gb_cuda_rao_wu_variant_t variant, uint32_t B, uint32_t n,
+                                        uint32_t block_size, const float* d_y,
+                                        const unsigned* d_offset, const float* d_scale,
+                                        const unsigned* d_cfg, float* d_out, unsigned* d_index,
+                                        cudaStream_t stream) {
   if (variant == GB_CUDA_RAO_WU_BLOCK) {
     rao_wu_philox<<<B, block_size, 0, stream>>>(d_y, d_offset, d_scale, d_cfg, d_out, d_index);
   } else {
-    unsigned warps_per_block = block_size / 32u;
-    unsigned grid = (B + warps_per_block - 1u) / warps_per_block;
+    uint64_t warps = (uint64_t)(block_size / 32u);
+    uint64_t grid = ((uint64_t)B + warps - 1u) / warps;
     if (variant == GB_CUDA_RAO_WU_WARP) {
-      rao_wu_philox_warp<<<grid, block_size, 0, stream>>>(d_y, d_offset, d_scale, d_cfg, d_out,
-                                                          d_index);
+      rao_wu_philox_warp<<<(unsigned)grid, block_size, 0, stream>>>(d_y, d_offset, d_scale, d_cfg,
+                                                                    d_out, d_index);
     } else {
       size_t smem = (size_t)n * sizeof(float);
-      rao_wu_philox_warp_shared<<<grid, block_size, smem, stream>>>(d_y, d_offset, d_scale, d_cfg,
-                                                                    d_out, d_index);
+      rao_wu_philox_warp_shared<<<(unsigned)grid, block_size, smem, stream>>>(
+          d_y, d_offset, d_scale, d_cfg, d_out, d_index);
     }
   }
+  return cudaGetLastError();
 }
 
 extern "C" int gb_cuda_available(void) {
   int count = 0;
-  if (cudaGetDeviceCount(&count) != cudaSuccess) return 0;
+  if (cudaGetDeviceCount(&count) != cudaSuccess) {
+    (void)cudaGetLastError(); /* Clear sticky error when no driver/GPU is present. */
+    return 0;
+  }
   return count > 0 ? 1 : 0;
 }
 
-extern "C" int gb_cuda_device_name(char* buf, int buf_len) {
+extern "C" gb_status_t gb_cuda_device_name(char* buf, int buf_len) {
   if (!buf || buf_len <= 0) return GB_ERR_INVALID_ARG;
+  int dev = 0;
   cudaDeviceProp prop;
-  if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) {
+  if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess) {
+    (void)cudaGetLastError();
     buf[0] = '\0';
     return GB_ERR_NO_DEVICE;
   }
@@ -130,77 +204,69 @@ extern "C" int gb_cuda_device_name(char* buf, int buf_len) {
   return GB_OK;
 }
 
-extern "C" int gb_cuda_rao_wu(const float* y, const uint32_t* offset, const float* scale,
-                              uint32_t H, uint32_t B, uint32_t start, uint32_t k0, uint32_t k1,
-                              uint32_t record, int variant, uint32_t block_size, float* out,
-                              uint32_t* index, double* kernel_ms) {
-  if (!y || !offset || !scale || !out || H == 0 || B == 0) return GB_ERR_INVALID_ARG;
-  if (block_size == 0) block_size = (variant == GB_CUDA_RAO_WU_BLOCK) ? 128u : 256u;
-  if (block_size % 32u != 0) return GB_ERR_INVALID_ARG;
+extern "C" gb_status_t gb_cuda_rao_wu(const float* ytilde, const uint32_t* offset,
+                                      const float* scale, uint32_t H, uint32_t B, uint32_t start,
+                                      uint32_t k0, uint32_t k1, uint32_t record,
+                                      gb_cuda_rao_wu_variant_t variant, uint32_t block_size,
+                                      float* out, uint32_t* index, double* kernel_ms) {
+  if (!out) return GB_ERR_INVALID_ARG;
+  uint32_t n = 0;
+  gb_status_t status = validate_rao_wu_cuda(ytilde, offset, scale, H, B, variant, &block_size, &n);
+  if (status != GB_OK) return status;
+  if (!gb_cuda_available()) return GB_ERR_NO_DEVICE;
 
-  uint32_t n = offset[H];
+  if (variant == GB_CUDA_RAO_WU_WARP_SHARED) {
+    status = configure_dynamic_smem((const void*)rao_wu_philox_warp_shared, (size_t)n * sizeof(float));
+    if (status != GB_OK) return status;
+  }
+
   uint32_t draws = n - H;
   if (record > B) record = B;
-  uint32_t cfg[7] = {H, start, k0, k1, draws, record, B};
+  uint32_t rec_eff = (record > 0 && index != NULL && draws > 0) ? record : 0u;
+  uint32_t cfg[CFG_LEN] = {H, start, k0, k1, draws, rec_eff, B};
+  size_t idx_count = rec_eff > 0 ? (size_t)rec_eff * (size_t)draws : 1u;
 
   float *d_y = NULL, *d_scale = NULL, *d_out = NULL;
   unsigned *d_offset = NULL, *d_cfg = NULL, *d_index = NULL;
   cudaEvent_t ev_start = NULL, ev_stop = NULL;
-  int status = GB_OK;
 
-  size_t idx_count = (record > 0 && index != NULL) ? (size_t)record * (size_t)draws : 1u;
+  CUDA_TRY(cudaMalloc(&d_y, (size_t)n * sizeof(float)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_offset, ((size_t)H + 1u) * sizeof(unsigned)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_scale, (size_t)H * sizeof(float)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_cfg, CFG_LEN * sizeof(unsigned)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_out, (size_t)B * sizeof(float)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_index, idx_count * sizeof(unsigned)), GB_ERR_ALLOC);
 
-  if (cudaMalloc(&d_y, (size_t)n * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&d_offset, (size_t)(H + 1) * sizeof(unsigned)) != cudaSuccess ||
-      cudaMalloc(&d_scale, (size_t)H * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&d_cfg, 7u * sizeof(unsigned)) != cudaSuccess ||
-      cudaMalloc(&d_out, (size_t)B * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&d_index, idx_count * sizeof(unsigned)) != cudaSuccess) {
-    status = GB_ERR_ALLOC;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaMemcpy(d_y, ytilde, (size_t)n * sizeof(float), cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaMemcpy(d_offset, offset, ((size_t)H + 1u) * sizeof(unsigned),
+                      cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaMemcpy(d_scale, scale, (size_t)H * sizeof(float), cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaMemcpy(d_cfg, cfg, CFG_LEN * sizeof(unsigned), cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
 
-  if (cudaMemcpy(d_y, y, (size_t)n * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
-      cudaMemcpy(d_offset, offset, (size_t)(H + 1) * sizeof(unsigned), cudaMemcpyHostToDevice) !=
-          cudaSuccess ||
-      cudaMemcpy(d_scale, scale, (size_t)H * sizeof(float), cudaMemcpyHostToDevice) !=
-          cudaSuccess ||
-      cudaMemcpy(d_cfg, cfg, 7u * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
-
-  if (cudaEventCreate(&ev_start) != cudaSuccess || cudaEventCreate(&ev_stop) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
-
-  cudaEventRecord(ev_start, 0);
-  launch_rao_wu_kernel(variant, B, n, block_size, d_y, d_offset, d_scale, d_cfg, d_out, d_index,
-                       0);
-  cudaEventRecord(ev_stop, 0);
-
-  if (cudaGetLastError() != cudaSuccess || cudaEventSynchronize(ev_stop) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaEventCreate(&ev_start), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventCreate(&ev_stop), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventRecord(ev_start, 0), GB_ERR_RUNTIME);
+  CUDA_TRY(launch_rao_wu_kernel(variant, B, n, block_size, d_y, d_offset, d_scale, d_cfg, d_out,
+                                d_index, 0),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventRecord(ev_stop, 0), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventSynchronize(ev_stop), GB_ERR_RUNTIME);
 
   if (kernel_ms) {
     float ms = 0.0f;
-    cudaEventElapsedTime(&ms, ev_start, ev_stop);
+    CUDA_TRY(cudaEventElapsedTime(&ms, ev_start, ev_stop), GB_ERR_RUNTIME);
     *kernel_ms = (double)ms;
   }
 
-  if (cudaMemcpy(out, d_out, (size_t)B * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
-  if (record > 0 && index != NULL) {
-    if (cudaMemcpy(index, d_index, idx_count * sizeof(unsigned), cudaMemcpyDeviceToHost) !=
-        cudaSuccess) {
-      status = GB_ERR_RUNTIME;
-      goto cleanup;
-    }
+  CUDA_TRY(cudaMemcpy(out, d_out, (size_t)B * sizeof(float), cudaMemcpyDeviceToHost),
+           GB_ERR_RUNTIME);
+  if (rec_eff > 0) {
+    CUDA_TRY(cudaMemcpy(index, d_index, idx_count * sizeof(unsigned), cudaMemcpyDeviceToHost),
+             GB_ERR_RUNTIME);
   }
 
 cleanup:
@@ -224,7 +290,7 @@ struct gb_cuda_rao_wu_handle {
   unsigned* d_index;
   uint32_t n;
   uint32_t B;
-  int variant;
+  gb_cuda_rao_wu_variant_t variant;
   uint32_t block_size;
   int use_graph;
   cudaStream_t stream;
@@ -234,98 +300,105 @@ struct gb_cuda_rao_wu_handle {
   cudaEvent_t ev_stop;
 };
 
-extern "C" int gb_cuda_rao_wu_create(const float* y, const uint32_t* offset, const float* scale,
-                                     uint32_t H, uint32_t B, uint32_t start, uint32_t k0,
-                                     uint32_t k1, int variant, uint32_t block_size, int use_graph,
-                                     gb_cuda_rao_wu_handle_t** handle_out) {
-  if (!y || !offset || !scale || !handle_out || H == 0 || B == 0) return GB_ERR_INVALID_ARG;
-  if (block_size == 0) block_size = (variant == GB_CUDA_RAO_WU_BLOCK) ? 128u : 256u;
-  if (block_size % 32u != 0) return GB_ERR_INVALID_ARG;
+extern "C" gb_status_t gb_cuda_rao_wu_create(const float* ytilde, const uint32_t* offset,
+                                             const float* scale, uint32_t H, uint32_t B,
+                                             uint32_t start, uint32_t k0, uint32_t k1,
+                                             gb_cuda_rao_wu_variant_t variant, uint32_t block_size,
+                                             int use_graph, gb_cuda_rao_wu_handle_t** handle_out) {
+  if (!handle_out) return GB_ERR_INVALID_ARG;
+  *handle_out = NULL;
+
+  uint32_t n = 0;
+  gb_status_t status = validate_rao_wu_cuda(ytilde, offset, scale, H, B, variant, &block_size, &n);
+  if (status != GB_OK) return status;
+  if (!gb_cuda_available()) return GB_ERR_NO_DEVICE;
+
+  if (variant == GB_CUDA_RAO_WU_WARP_SHARED) {
+    status = configure_dynamic_smem((const void*)rao_wu_philox_warp_shared, (size_t)n * sizeof(float));
+    if (status != GB_OK) return status;
+  }
 
   gb_cuda_rao_wu_handle_t* h =
       (gb_cuda_rao_wu_handle_t*)calloc(1, sizeof(gb_cuda_rao_wu_handle_t));
   if (!h) return GB_ERR_ALLOC;
 
-  h->n = offset[H];
+  h->n = n;
   h->B = B;
   h->variant = variant;
   h->block_size = block_size;
   h->use_graph = use_graph ? 1 : 0;
 
-  uint32_t cfg[7] = {H, start, k0, k1, h->n - H, 0u, B};
+  uint32_t cfg[CFG_LEN] = {H, start, k0, k1, n - H, 0u, B};
 
-  if (cudaStreamCreate(&h->stream) != cudaSuccess ||
-      cudaEventCreate(&h->ev_start) != cudaSuccess ||
-      cudaEventCreate(&h->ev_stop) != cudaSuccess ||
-      cudaMalloc(&h->d_y, (size_t)h->n * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&h->d_offset, (size_t)(H + 1) * sizeof(unsigned)) != cudaSuccess ||
-      cudaMalloc(&h->d_scale, (size_t)H * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&h->d_cfg, 7u * sizeof(unsigned)) != cudaSuccess ||
-      cudaMalloc(&h->d_out, (size_t)B * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&h->d_index, sizeof(unsigned)) != cudaSuccess) {
-    gb_cuda_rao_wu_destroy(h);
-    return GB_ERR_ALLOC;
-  }
+  CUDA_TRY(cudaStreamCreate(&h->stream), GB_ERR_ALLOC);
+  CUDA_TRY(cudaEventCreate(&h->ev_start), GB_ERR_ALLOC);
+  CUDA_TRY(cudaEventCreate(&h->ev_stop), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&h->d_y, (size_t)h->n * sizeof(float)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&h->d_offset, ((size_t)H + 1u) * sizeof(unsigned)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&h->d_scale, (size_t)H * sizeof(float)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&h->d_cfg, CFG_LEN * sizeof(unsigned)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&h->d_out, (size_t)B * sizeof(float)), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&h->d_index, sizeof(unsigned)), GB_ERR_ALLOC);
 
-  if (cudaMemcpy(h->d_y, y, (size_t)h->n * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
-      cudaMemcpy(h->d_offset, offset, (size_t)(H + 1) * sizeof(unsigned), cudaMemcpyHostToDevice) !=
-          cudaSuccess ||
-      cudaMemcpy(h->d_scale, scale, (size_t)H * sizeof(float), cudaMemcpyHostToDevice) !=
-          cudaSuccess ||
-      cudaMemcpy(h->d_cfg, cfg, 7u * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) {
-    gb_cuda_rao_wu_destroy(h);
-    return GB_ERR_RUNTIME;
-  }
+  CUDA_TRY(cudaMemcpy(h->d_y, ytilde, (size_t)h->n * sizeof(float), cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaMemcpy(h->d_offset, offset, ((size_t)H + 1u) * sizeof(unsigned),
+                      cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaMemcpy(h->d_scale, scale, (size_t)H * sizeof(float), cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
+  CUDA_TRY(cudaMemcpy(h->d_cfg, cfg, CFG_LEN * sizeof(unsigned), cudaMemcpyHostToDevice),
+           GB_ERR_RUNTIME);
 
   if (h->use_graph) {
-    if (cudaStreamBeginCapture(h->stream, cudaStreamCaptureModeGlobal) != cudaSuccess) {
-      gb_cuda_rao_wu_destroy(h);
-      return GB_ERR_RUNTIME;
-    }
-    launch_rao_wu_kernel(h->variant, h->B, h->n, h->block_size, h->d_y, h->d_offset, h->d_scale,
-                         h->d_cfg, h->d_out, h->d_index, h->stream);
-    if (cudaStreamEndCapture(h->stream, &h->graph) != cudaSuccess) {
-      gb_cuda_rao_wu_destroy(h);
-      return GB_ERR_RUNTIME;
+    CUDA_TRY(cudaStreamBeginCapture(h->stream, cudaStreamCaptureModeThreadLocal), GB_ERR_RUNTIME);
+    cudaError_t launch_err = launch_rao_wu_kernel(h->variant, h->B, h->n, h->block_size, h->d_y,
+                                                  h->d_offset, h->d_scale, h->d_cfg, h->d_out,
+                                                  h->d_index, h->stream);
+    cudaError_t end_err = cudaStreamEndCapture(h->stream, &h->graph);
+    if (launch_err != cudaSuccess || end_err != cudaSuccess) {
+      status = GB_ERR_RUNTIME;
+      goto cleanup;
     }
 #if CUDART_VERSION >= 12000
-    cudaError_t inst = cudaGraphInstantiate(&h->graph_exec, h->graph, 0);
+    CUDA_TRY(cudaGraphInstantiate(&h->graph_exec, h->graph, 0ULL), GB_ERR_RUNTIME);
 #else
-    cudaError_t inst = cudaGraphInstantiate(&h->graph_exec, h->graph, NULL, NULL, 0);
+    CUDA_TRY(cudaGraphInstantiate(&h->graph_exec, h->graph, NULL, NULL, 0), GB_ERR_RUNTIME);
 #endif
-    if (inst != cudaSuccess) {
-      gb_cuda_rao_wu_destroy(h);
-      return GB_ERR_RUNTIME;
-    }
   }
 
   *handle_out = h;
   return GB_OK;
+
+cleanup:
+  gb_cuda_rao_wu_destroy(h);
+  return status;
 }
 
-extern "C" int gb_cuda_rao_wu_run(gb_cuda_rao_wu_handle_t* h, float* out_host, double* kernel_ms) {
+extern "C" gb_status_t gb_cuda_rao_wu_run(gb_cuda_rao_wu_handle_t* h, float* out_host,
+                                          double* kernel_ms) {
   if (!h) return GB_ERR_INVALID_ARG;
-  cudaEventRecord(h->ev_start, h->stream);
+  if (cudaEventRecord(h->ev_start, h->stream) != cudaSuccess) return GB_ERR_RUNTIME;
   if (h->use_graph) {
     if (cudaGraphLaunch(h->graph_exec, h->stream) != cudaSuccess) return GB_ERR_RUNTIME;
   } else {
-    launch_rao_wu_kernel(h->variant, h->B, h->n, h->block_size, h->d_y, h->d_offset, h->d_scale,
-                         h->d_cfg, h->d_out, h->d_index, h->stream);
-    if (cudaGetLastError() != cudaSuccess) return GB_ERR_RUNTIME;
-  }
-  cudaEventRecord(h->ev_stop, h->stream);
-  if (cudaEventSynchronize(h->ev_stop) != cudaSuccess) return GB_ERR_RUNTIME;
-
-  if (kernel_ms) {
-    float ms = 0.0f;
-    cudaEventElapsedTime(&ms, h->ev_start, h->ev_stop);
-    *kernel_ms = (double)ms;
-  }
-  if (out_host) {
-    if (cudaMemcpy(out_host, h->d_out, (size_t)h->B * sizeof(float), cudaMemcpyDeviceToHost) !=
-        cudaSuccess) {
+    if (launch_rao_wu_kernel(h->variant, h->B, h->n, h->block_size, h->d_y, h->d_offset, h->d_scale,
+                             h->d_cfg, h->d_out, h->d_index, h->stream) != cudaSuccess) {
       return GB_ERR_RUNTIME;
     }
+  }
+  if (cudaEventRecord(h->ev_stop, h->stream) != cudaSuccess) return GB_ERR_RUNTIME;
+  if (out_host) {
+    if (cudaMemcpyAsync(out_host, h->d_out, (size_t)h->B * sizeof(float), cudaMemcpyDeviceToHost,
+                        h->stream) != cudaSuccess) {
+      return GB_ERR_RUNTIME;
+    }
+  }
+  if (cudaStreamSynchronize(h->stream) != cudaSuccess) return GB_ERR_RUNTIME;
+  if (kernel_ms) {
+    float ms = 0.0f;
+    if (cudaEventElapsedTime(&ms, h->ev_start, h->ev_stop) != cudaSuccess) return GB_ERR_RUNTIME;
+    *kernel_ms = (double)ms;
   }
   return GB_OK;
 }
@@ -346,4 +419,5 @@ extern "C" void gb_cuda_rao_wu_destroy(gb_cuda_rao_wu_handle_t* h) {
   free(h);
 }
 
+#undef CUDA_TRY
 #endif /* __CUDACC_RTC__ */

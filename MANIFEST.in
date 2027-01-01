@@ -1,3 +1,6 @@
 include Makefile CMakeLists.txt LICENSE README.md
 recursive-include include *.h *.cuh
 recursive-include src *.c *.cu *.metal *.m
+recursive-include tests *.c *.cu *.py
+recursive-include benchmarks/native *.c *.cu
+include benchmarks/data/kidney.txt benchmarks/data/README.md

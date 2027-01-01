@@ -15,9 +15,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gpu = [
-    "torch>=2.3",
-]
 cuda = [
     "torch>=2.3",
     "triton>=3.0",

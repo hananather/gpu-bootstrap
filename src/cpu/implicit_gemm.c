@@ -53,7 +53,8 @@ static inline int32_t poisson16(uint32_t u16) {
  * Matches the 2D counter (q, row, 0, 0) layout of the GPU kernel bit for bit.
  */
 static void generate_weight_slice(int64_t n0, int64_t n1, uint32_t row, uint32_t k0, uint32_t k1,
-                                  int scheme, int bits, int rounds, int32_t* w_out) {
+                                  gb_weight_scheme_t scheme, int bits, int rounds,
+                                  int32_t* w_out) {
   if (scheme == GB_WEIGHT_RADEMACHER) {
     int64_t q0 = n0 / 128;
     int64_t q1 = (n1 + 127) / 128;
@@ -87,7 +88,7 @@ static void generate_weight_slice(int64_t n0, int64_t n1, uint32_t row, uint32_t
     return;
   }
 
-  /* Default: 16-bit Poisson(1), 8 weights per Philox block. */
+  /* 16-bit Poisson(1): 8 weights per Philox block. */
   int64_t q0 = n0 / 8;
   int64_t q1 = (n1 + 7) / 8;
   for (int64_t q = q0; q < q1; ++q) {
@@ -103,106 +104,116 @@ static void generate_weight_slice(int64_t n0, int64_t n1, uint32_t row, uint32_t
   }
 }
 
+/* Round non-negative finite s to nearest integer, ties to even (rounding-mode independent). */
+static inline double round_even_pos(double s) {
+  double fl = floor(s);
+  double rem = s - fl;
+  if (rem > 0.5) return fl + 1.0;
+  if (rem < 0.5) return fl;
+  return (fmod(fl, 2.0) == 0.0) ? fl : (fl + 1.0);
+}
+
 /* Exact IEEE-754 double -> binary16 -> double round-to-nearest-even (portable C11). */
 static double round_to_fp16(double x) {
   if (x == 0.0 || !isfinite(x)) return x;
-  int sign = signbit(x) ? -1 : 1;
   double ax = fabs(x);
-  if (ax >= 65520.0) return sign * INFINITY;
+  if (ax >= 65520.0) return copysign(INFINITY, x);
   int exp = 0;
   double frac = frexp(ax, &exp); /* ax = frac * 2^exp, frac in [0.5, 1.0) */
-  int biased = exp + 14;         /* IEEE-754 binary16 normal exponent in [1..30] */
-  if (biased >= 1) {
-    /* 11 bits of precision (1 implicit + 10 explicit): scale frac to [1024, 2048). */
-    double scaled = ldexp(frac, 11);
-    double r = rint(scaled);
-    if (fabs(scaled - r) == 0.5 && fmod(r, 2.0) != 0.0) {
-      r = (r > scaled) ? (r - 1.0) : (r + 1.0);
-    }
+  if (exp + 14 >= 1) {
+    double r = round_even_pos(ldexp(frac, 11));
     double val = ldexp(r, exp - 11);
-    return sign * (val > 65504.0 ? INFINITY : val);
+    return copysign(val > 65504.0 ? INFINITY : val, x);
   }
-  /* Subnormal range: quantum is 2^-24. */
-  double scaled = ldexp(ax, 24);
-  double r = rint(scaled);
-  if (fabs(scaled - r) == 0.5 && fmod(r, 2.0) != 0.0) {
-    r = (r > scaled) ? (r - 1.0) : (r + 1.0);
-  }
-  return sign * ldexp(r, -24);
+  double r = round_even_pos(ldexp(ax, 24));
+  return copysign(ldexp(r, -24), x);
 }
 
-void gb_weights_cpu(int64_t n, int64_t B, uint64_t seed, int scheme, int bits, int rounds,
-                    int64_t row0, int threads, int32_t* out) {
+static gb_status_t resolve_gemm_opts(const gb_gemm_opts_t* in_opts, gb_gemm_opts_t* out_opts) {
+  gb_gemm_opts_t o = in_opts ? *in_opts : gb_gemm_opts_default();
+  if (o.scheme != GB_WEIGHT_POISSON && o.scheme != GB_WEIGHT_RADEMACHER) return GB_ERR_INVALID_ARG;
+  if (o.accum != GB_ACCUM_FP64 && o.accum != GB_ACCUM_FP32 && o.accum != GB_ACCUM_COMPENSATED) {
+    return GB_ERR_INVALID_ARG;
+  }
+  if (o.scheme == GB_WEIGHT_POISSON && o.bits != 16 && o.bits != 32) return GB_ERR_INVALID_ARG;
+  if (o.rounds < 1 || o.row0 < 0) return GB_ERR_INVALID_ARG;
+  if (o.block_n <= 0) o.block_n = 64;
+  if (o.threads <= 0) o.threads = gb_threads_available();
+  *out_opts = o;
+  return GB_OK;
+}
+
+gb_status_t gb_weights_cpu(int64_t n, int64_t B, uint64_t seed, const gb_gemm_opts_t* opts,
+                           int32_t* GB_RESTRICT out) {
+  if (n <= 0 || B <= 0 || !out) return GB_ERR_INVALID_ARG;
+  gb_gemm_opts_t o;
+  gb_status_t st = resolve_gemm_opts(opts, &o);
+  if (st != GB_OK) return st;
+
   uint32_t k0 = (uint32_t)(seed & 0xFFFFFFFFu);
   uint32_t k1 = (uint32_t)((seed >> 32) & 0xFFFFFFFFu);
-  if (threads <= 0) threads = gb_threads_available();
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads)
-#else
-  (void)threads;
+#pragma omp parallel for schedule(static) num_threads(o.threads)
 #endif
   for (int64_t b = 0; b < B; ++b) {
-    uint32_t row = (uint32_t)((uint64_t)row0 + (uint64_t)b);
-    generate_weight_slice(0, n, row, k0, k1, scheme, bits, rounds, out + b * n);
+    uint32_t row = (uint32_t)((uint64_t)o.row0 + (uint64_t)b);
+    generate_weight_slice(0, n, row, k0, k1, o.scheme, o.bits, o.rounds,
+                          out + (size_t)b * (size_t)n);
+  }
+  return GB_OK;
+}
+
+/* Exact fp64 streaming path (zero heap allocation). */
+static void implicit_gemm_fp64_stream(const double* GB_RESTRICT phi, int64_t n, int64_t k,
+                                      int64_t B, uint32_t k0, uint32_t k1,
+                                      const gb_gemm_opts_t* o, double* GB_RESTRICT out) {
+  int64_t step = o->block_n < 128 ? o->block_n : 128;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(o->threads)
+#endif
+  for (int64_t b = 0; b < B; ++b) {
+    uint32_t row = (uint32_t)((uint64_t)o->row0 + (uint64_t)b);
+    double* out_row = out + (size_t)b * (size_t)k;
+    for (int64_t c = 0; c < k; ++c) out_row[c] = 0.0;
+
+    int32_t w_tile[128];
+    for (int64_t n0 = 0; n0 < n; n0 += step) {
+      int64_t n1 = (n0 + step) < n ? (n0 + step) : n;
+      generate_weight_slice(n0, n1, row, k0, k1, o->scheme, o->bits, o->rounds, w_tile);
+      for (int64_t j = n0; j < n1; ++j) {
+        double w = (double)w_tile[j - n0];
+        if (w == 0.0) continue;
+        const double* p_row = phi + (size_t)j * (size_t)k;
+        for (int64_t c = 0; c < k; ++c) out_row[c] += w * p_row[c];
+      }
+    }
   }
 }
 
-void gb_implicit_gemm_cpu(const double* phi, int64_t n, int64_t k, int64_t B, uint64_t seed,
-                          int scheme, int bits, int rounds, int64_t row0, int accum_mode,
-                          int block_n, int simulate_fp16_split, int threads, double* out) {
-  if (n <= 0 || k <= 0 || B <= 0) return;
-  if (block_n <= 0) block_n = 64;
-  if (threads <= 0) threads = gb_threads_available();
-#ifndef _OPENMP
-  (void)threads;
-#endif
+/* Prepare column scales and float32/fp16-split representation of Phi. */
+static gb_status_t prepare_phi_scaled(const double* phi, int64_t n, int64_t k,
+                                      int simulate_fp16_split, double** col_scale_out,
+                                      float** hi_out, float** lo_out) {
+  if ((size_t)n > SIZE_MAX / (size_t)k) return GB_ERR_ALLOC;
+  size_t nk = (size_t)n * (size_t)k;
+  if (nk > SIZE_MAX / sizeof(float)) return GB_ERR_ALLOC;
 
-  uint32_t k0 = (uint32_t)(seed & 0xFFFFFFFFu);
-  uint32_t k1 = (uint32_t)((seed >> 32) & 0xFFFFFFFFu);
-
-  /* Fast exact fp64 streaming path: zero heap allocation for Phi or W. */
-  if (accum_mode == GB_ACCUM_FP64 && !simulate_fp16_split) {
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads)
-#endif
-    for (int64_t b = 0; b < B; ++b) {
-      uint32_t row = (uint32_t)((uint64_t)row0 + (uint64_t)b);
-      double* out_row = out + b * k;
-      for (int64_t c = 0; c < k; ++c) out_row[c] = 0.0;
-
-      int32_t w_tile[128];
-      int64_t step = block_n < 128 ? block_n : 128;
-      for (int64_t n0 = 0; n0 < n; n0 += step) {
-        int64_t n1 = (n0 + step) < n ? (n0 + step) : n;
-        generate_weight_slice(n0, n1, row, k0, k1, scheme, bits, rounds, w_tile);
-        for (int64_t j = n0; j < n1; ++j) {
-          double w = (double)w_tile[j - n0];
-          if (w == 0.0) continue;
-          const double* p_row = phi + j * k;
-          for (int64_t c = 0; c < k; ++c) out_row[c] += w * p_row[c];
-        }
-      }
-    }
-    return;
-  }
-
-  /* Scaled fp16-split and/or fp32 / Neumaier-compensated tiled path. */
   double* col_scale = (double*)malloc((size_t)k * sizeof(double));
-  float* hi_f = (float*)malloc((size_t)n * (size_t)k * sizeof(float));
-  float* lo_f = simulate_fp16_split ? (float*)malloc((size_t)n * (size_t)k * sizeof(float)) : NULL;
+  float* hi_f = (float*)malloc(nk * sizeof(float));
+  float* lo_f = simulate_fp16_split ? (float*)malloc(nk * sizeof(float)) : NULL;
   if (!col_scale || !hi_f || (simulate_fp16_split && !lo_f)) {
     free(col_scale);
     free(hi_f);
     free(lo_f);
-    return;
+    return GB_ERR_ALLOC;
   }
 
   for (int64_t c = 0; c < k; ++c) {
     if (simulate_fp16_split) {
       double m = 0.0;
       for (int64_t j = 0; j < n; ++j) {
-        double v = fabs(phi[j * k + c]);
-        if (v > m) m = v;
+        double v = fabs(phi[(size_t)j * (size_t)k + (size_t)c]);
+        if (isfinite(v) && v > m) m = v;
       }
       col_scale[c] = m > 0.0 ? m : 1.0;
     } else {
@@ -212,81 +223,166 @@ void gb_implicit_gemm_cpu(const double* phi, int64_t n, int64_t k, int64_t B, ui
 
   for (int64_t j = 0; j < n; ++j) {
     for (int64_t c = 0; c < k; ++c) {
-      double v = phi[j * k + c] / col_scale[c];
+      size_t idx = (size_t)j * (size_t)k + (size_t)c;
+      double v = phi[idx] / col_scale[c];
       if (simulate_fp16_split) {
         double h = round_to_fp16(v);
         double l = round_to_fp16(v - h);
-        hi_f[j * k + c] = (float)h;
-        lo_f[j * k + c] = (float)l;
+        hi_f[idx] = (float)h;
+        lo_f[idx] = (float)l;
       } else {
-        hi_f[j * k + c] = (float)v;
+        hi_f[idx] = (float)v;
       }
     }
   }
 
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads)
-#endif
-  for (int64_t b = 0; b < B; ++b) {
-    uint32_t row = (uint32_t)((uint64_t)row0 + (uint64_t)b);
-    float* acc = (float*)calloc((size_t)k, sizeof(float));
-    float* comp = (float*)calloc((size_t)k, sizeof(float));
-    float* delta_hi = (float*)malloc((size_t)k * sizeof(float));
-    float* delta_lo = simulate_fp16_split ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
-    int32_t* w_tile = (int32_t*)malloc((size_t)block_n * sizeof(int32_t));
+  *col_scale_out = col_scale;
+  *hi_out = hi_f;
+  *lo_out = lo_f;
+  return GB_OK;
+}
 
-    if (acc && comp && delta_hi && w_tile && (!simulate_fp16_split || delta_lo)) {
-      for (int64_t n0 = 0; n0 < n; n0 += block_n) {
-        int64_t n1 = (n0 + block_n) < n ? (n0 + block_n) : n;
-        generate_weight_slice(n0, n1, row, k0, k1, scheme, bits, rounds, w_tile);
+/* Tiled OpenMP path with once-per-thread scratch buffers (fp64, fp32, or Neumaier). */
+static gb_status_t implicit_gemm_tiled(const double* col_scale, const float* hi_f,
+                                       const float* lo_f, int64_t n, int64_t k, int64_t B,
+                                       uint32_t k0, uint32_t k1, const gb_gemm_opts_t* o,
+                                       double* GB_RESTRICT out) {
+  int64_t eff_bn = (int64_t)o->block_n < n ? (int64_t)o->block_n : n;
+  int alloc_failed = 0;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(o->threads)
+#endif
+  {
+    int use_fp64 = (o->accum == GB_ACCUM_FP64);
+    int use_comp = (o->accum == GB_ACCUM_COMPENSATED);
+    double* acc64 = use_fp64 ? (double*)malloc((size_t)k * sizeof(double)) : NULL;
+    float* acc32 = !use_fp64 ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
+    float* comp32 = use_comp ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
+    float* delta_hi = !use_fp64 ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
+    float* delta_lo = (!use_fp64 && lo_f) ? (float*)malloc((size_t)k * sizeof(float)) : NULL;
+    int32_t* w_tile = (int32_t*)malloc((size_t)eff_bn * sizeof(int32_t));
+
+    int ok = (w_tile != NULL) &&
+             (use_fp64 ? (acc64 != NULL)
+                       : (acc32 != NULL && delta_hi != NULL && (!use_comp || comp32 != NULL) &&
+                          (!lo_f || delta_lo != NULL)));
+    if (!ok) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+      alloc_failed = 1;
+    }
+
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for (int64_t b = 0; b < B; ++b) {
+      if (!ok) continue;
+      uint32_t row = (uint32_t)((uint64_t)o->row0 + (uint64_t)b);
+      double* out_row = out + (size_t)b * (size_t)k;
+
+      if (use_fp64) {
+        for (int64_t c = 0; c < k; ++c) acc64[c] = 0.0;
+        for (int64_t n0 = 0; n0 < n; n0 += eff_bn) {
+          int64_t n1 = (n0 + eff_bn) < n ? (n0 + eff_bn) : n;
+          generate_weight_slice(n0, n1, row, k0, k1, o->scheme, o->bits, o->rounds, w_tile);
+          for (int64_t j = n0; j < n1; ++j) {
+            double w = (double)w_tile[j - n0];
+            if (w == 0.0) continue;
+            const float* ph = hi_f + (size_t)j * (size_t)k;
+            const float* pl = lo_f ? (lo_f + (size_t)j * (size_t)k) : NULL;
+            for (int64_t c = 0; c < k; ++c) {
+              double val = (double)ph[c] + (pl ? (double)pl[c] : 0.0);
+              acc64[c] += w * val;
+            }
+          }
+        }
+        for (int64_t c = 0; c < k; ++c) out_row[c] = acc64[c] * col_scale[c];
+        continue;
+      }
+
+      memset(acc32, 0, (size_t)k * sizeof(float));
+      if (comp32) memset(comp32, 0, (size_t)k * sizeof(float));
+
+      for (int64_t n0 = 0; n0 < n; n0 += eff_bn) {
+        int64_t n1 = (n0 + eff_bn) < n ? (n0 + eff_bn) : n;
+        generate_weight_slice(n0, n1, row, k0, k1, o->scheme, o->bits, o->rounds, w_tile);
         memset(delta_hi, 0, (size_t)k * sizeof(float));
         if (delta_lo) memset(delta_lo, 0, (size_t)k * sizeof(float));
 
         for (int64_t j = n0; j < n1; ++j) {
           float w = (float)w_tile[j - n0];
           if (w == 0.0f) continue;
-          const float* ph = hi_f + j * k;
+          const float* ph = hi_f + (size_t)j * (size_t)k;
           for (int64_t c = 0; c < k; ++c) delta_hi[c] += w * ph[c];
           if (delta_lo) {
-            const float* pl = lo_f + j * k;
+            const float* pl = lo_f + (size_t)j * (size_t)k;
             for (int64_t c = 0; c < k; ++c) delta_lo[c] += w * pl[c];
           }
         }
 
         for (int64_t c = 0; c < k; ++c) {
           float delta = delta_lo ? (delta_hi[c] + delta_lo[c]) : delta_hi[c];
-          if (accum_mode == GB_ACCUM_COMPENSATED) {
-            float a = acc[c];
+          if (use_comp) {
+            float a = acc32[c];
             float t = a + delta;
-            if (fabsf(a) >= fabsf(delta)) {
-              comp[c] += (a - t) + delta;
-            } else {
-              comp[c] += (delta - t) + a;
+            if (isfinite(t)) {
+              if (fabsf(a) >= fabsf(delta)) {
+                comp32[c] += (a - t) + delta;
+              } else {
+                comp32[c] += (delta - t) + a;
+              }
             }
-            acc[c] = t;
+            acc32[c] = t;
           } else {
-            acc[c] += delta;
+            acc32[c] += delta;
           }
         }
       }
 
-      double* out_row = out + b * k;
       for (int64_t c = 0; c < k; ++c) {
-        double sum = (accum_mode == GB_ACCUM_COMPENSATED)
-                         ? ((double)acc[c] + (double)comp[c])
-                         : (double)acc[c];
+        double sum = use_comp ? ((double)acc32[c] + (double)comp32[c]) : (double)acc32[c];
         out_row[c] = sum * col_scale[c];
       }
     }
 
-    free(acc);
-    free(comp);
+    free(acc64);
+    free(acc32);
+    free(comp32);
     free(delta_hi);
     free(delta_lo);
     free(w_tile);
   }
 
+  return alloc_failed ? GB_ERR_ALLOC : GB_OK;
+}
+
+gb_status_t gb_implicit_gemm_cpu(const double* GB_RESTRICT phi, int64_t n, int64_t k, int64_t B,
+                                 uint64_t seed, const gb_gemm_opts_t* opts,
+                                 double* GB_RESTRICT out) {
+  if (!phi || !out || n <= 0 || k <= 0 || B <= 0) return GB_ERR_INVALID_ARG;
+  gb_gemm_opts_t o;
+  gb_status_t st = resolve_gemm_opts(opts, &o);
+  if (st != GB_OK) return st;
+
+  uint32_t k0 = (uint32_t)(seed & 0xFFFFFFFFu);
+  uint32_t k1 = (uint32_t)((seed >> 32) & 0xFFFFFFFFu);
+
+  if (o.accum == GB_ACCUM_FP64 && !o.simulate_fp16_split) {
+    implicit_gemm_fp64_stream(phi, n, k, B, k0, k1, &o, out);
+    return GB_OK;
+  }
+
+  double* col_scale = NULL;
+  float* hi_f = NULL;
+  float* lo_f = NULL;
+  st = prepare_phi_scaled(phi, n, k, o.simulate_fp16_split, &col_scale, &hi_f, &lo_f);
+  if (st != GB_OK) return st;
+
+  st = implicit_gemm_tiled(col_scale, hi_f, lo_f, n, k, B, k0, k1, &o, out);
   free(col_scale);
   free(hi_f);
   free(lo_f);
+  return st;
 }

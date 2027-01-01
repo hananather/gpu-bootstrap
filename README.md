@@ -100,7 +100,7 @@ Our **implicit GEMM** kernel ([triton_gemm.py](python/gpu_bootstrap/triton_gemm.
 
 - **Resampling and variance estimation:** `scheme="poisson"`, `scheme="rademacher"`, and Rao–Wu stratified survey weights are implemented today; Bayesian ($\mathrm{Exponential}(1)$) and clustered/block weights fit the same interface.
 - **One-step (score / multiplier) bootstrap:** Given per-unit score or influence vectors $\psi_i(\hat{\theta}) \in \mathbb{R}^p$ for a fitted nonlinear model, setting $\Phi_{i\cdot} = \psi_i(\hat{\theta})$ computes $B$ asymptotic bootstrap replicates in one $W\Phi$ pass without refitting ([Kline & Santos](https://doi.org/10.1515/2156-6674.1006); [Chernozhukov, Chetverikov & Kato](https://doi.org/10.1214/13-AOS1161)).
-- **Exact one-pass linear refits:** Batched weighted least squares (WLS), ridge, and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ solves ([survey.py](python/gpu_bootstrap/survey.py)).
+- **Exact one-pass linear refits:** Batched weighted least squares (WLS) and GREG pack $x_i x_i^\top$ and $x_i y_i$ into $\Phi$, form all $B$ normal equations in one matrix product, and finish with $B$ small $p \times p$ solves ([survey.py](python/gpu_bootstrap/survey.py)); ridge regression adds $\lambda I$ to the same $p \times p$ diagonal.
 - **Non-bootstrap linear projections:** Permutation and sign-flip tests (Rademacher $W$) and randomized sketching ($SA$ with $S$ generated on chip) reduce to the same product.
 
 <details>
@@ -110,7 +110,7 @@ When each replicate draws $n$ indices with replacement via counter-based [Philox
 
 ![Two loops mapped onto CUDA blocks, warps, and 32 lanes](docs/figures/gpu-two-loops.png)
 
-Because every draw depends solely on its counter `(j // 4, b, stratum, retry)` and key, NumPy, C/OpenMP, Metal, and CUDA generate **bit-identical draws** across all tested configurations (144/144 checks in [v4-check-h100.json](benchmarks/results/v4-check-h100.json)).
+Because every draw depends solely on its counter `(j // 4, b, group, retry)` and key, C/OpenMP, Metal, and CUDA generate **bit-identical draws** across all tested configurations (144/144 i.i.d. CPU/CUDA checks in [v4-check-h100.json](benchmarks/results/v4-check-h100.json), stratified Rao–Wu CPU/CUDA checks in [check-h100.json](benchmarks/results/check-h100.json), and live Apple Metal parity in [test_core.c](tests/test_core.c)).
 
 </details>
 
@@ -152,7 +152,7 @@ In numerical linear algebra, applying an operator $W$ without explicitly forming
 
 - **Arithmetic intensity jumps from 32 to ~9,100 FLOP/byte** because only $\Phi$ ($n \times K$) and the output $T$ ($B \times K$) ever touch HBM.
 - **Per-column scaled `float16` `hi`/`lo` split** preserves ~22 mantissa bits while keeping both matrix products on fp16 Tensor Cores (`acc += W @ Phi_hi + W @ Phi_lo`).
-- **Built-in ablation modes (`mode=0, 1, 2`)** isolate total runtime vs. Tensor Core products alone vs. PRNG weight generation alone, showing quantitatively that for narrow $K$, **generating random bits (instruction issue), not FLOPs or HBM bandwidth, is the bottleneck**.
+- **Hardware ablation ([v5-explore-tune-h100.json](benchmarks/results/v5-explore-tune-h100.json)):** Isolating Tensor Core products alone (0.328 ms) vs. total kernel runtime (2.697 ms at 32-bit Poisson) shows quantitatively that for narrow $K$, **generating random bits (instruction issue), not FLOPs or HBM bandwidth, is the bottleneck**.
 
 ---
 
@@ -166,10 +166,20 @@ via [Iteratively Reweighted Least Squares (IRLS)](https://doi.org/10.1111/j.2517
 
 | Component | Status | Problem Class | GPU Execution Pattern |
 | :--- | :---: | :--- | :--- |
-| **On-chip weight engine** (`_philox4x32`, `_weight_tile`) | Implemented | `poisson`, `rademacher`, `rao_wu` *(planned: `exponential`, clustered/block)* | Counter-based PRNG in registers; zero HBM reads/writes for $W$ |
-| **Matrix-free weighted sums** (*implicit GEMM*, $T = W\Phi$) | Implemented | Means, ratios, correlations, quantiles, WLS/ridge/GREG, permutation tests, sketching, one-step score bootstrap | Single-pass tiled Tensor Core multiply; scales to wide $K$ |
+| **Philox4x32 on-chip generator** | Implemented | Implicit GEMM weights (`poisson`, `rademacher`) and Lemire index draws (`rao_wu`, `iid_moments`) *(planned: `exponential`, clustered/block)* | Counter-based PRNG in registers; zero HBM reads/writes for $W$ |
+| **Matrix-free weighted sums** (*implicit GEMM*, $T = W\Phi$) | Implemented | Means, ratios, correlations, quantiles, WLS/GREG, permutation tests, sketching, one-step score bootstrap | Single-pass tiled Tensor Core multiply; scales to wide $K$ |
 | **Fused batched IRLS** (*weighted M-estimation*) | Planned | Exact refits for logistic/Poisson GLMs, survey calibration/raking ([Deville & Särndal](https://doi.org/10.1080/01621459.1992.10475217)), robust [M-estimators](https://doi.org/10.1214/aoms/1177703732) | Multi-stage SRAM fusion (two matmuls + SFU + $O(p^2)$ Hessian state) + batched Cholesky across Newton steps |
 | **Irregular / data-dependent estimators** | Out of scope | Decision trees, random forests, nearest neighbors | Data-dependent branching & scattered gathers (Questions 5–6 in [roofline-guide.md](docs/roofline-guide.md)) |
+
+### Backend Support Matrix
+
+| Primitive | C11 / OpenMP / AVX-512 | NVIDIA CUDA (`nvcc`) | Apple Metal (Obj-C) | Triton (CUDA) | NumPy |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Implicit GEMM ($T = W\Phi$)** | `src/cpu/implicit_gemm.c` | *planned (`mma.sync`)* | - | `python/.../triton_gemm.py` | - |
+| **Stratified Rao–Wu** | `src/cpu/rao_wu.c` | `src/cuda/rao_wu.cu` (+ Graphs) | `src/metal/rao_wu.metal` | - | - |
+| **i.i.d. Moments (Multinomial / Poisson)** | `src/cpu/iid.c` | `src/cuda/iid.cu` | - | - | - |
+| **Jackknife & Standard / Percentile / BCa CIs** | `src/cpu/stats.c` | - | - | - | - |
+| **Batched WLS & GREG Refits** | - | - | - | - | `python/.../survey.py` |
 
 **Fused batched IRLS does not make matrix-free weighted sums obsolete**, just as [FlashAttention](https://arxiv.org/abs/2205.14135) does not make cuBLAS matrix multiplication obsolete. Closed-form statistics, one-step score bootstraps, wide feature sets ($K = 256\text{–}1024$), and sketching need no Newton iterations, no Special Function Units (`exp`/`sigmoid`), and no $O(p^2)$ Hessian state per replicate. Keeping both primitives on the same Philox weight generator also allows direct comparisons between the fast one-step score bootstrap and exact nonlinear refits under identical random weights $W$.
 
@@ -188,7 +198,7 @@ All numbers below come from measured runs of the **matrix-free weighted sums** a
 | `jax.jit` (Threefry + `take`) | - | 9.93 ms | XLA fuses gather + sum | [v4-jax-h100.csv](benchmarks/results/v4-jax-h100.csv) |
 | `torch.compile` | 4.05 ms | 4.26 ms | Inductor fuses gather + sum | [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv) |
 | Hand-written CUDA (unrolled index) | **1.59 ms** | 3.69 ms | Single statistic only; same draws | [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv) |
-| **Implicit GEMM Triton $T = W\Phi$ (7-round Philox)** | **1.80 ms** | - | Any weighted-sum stat; **271 TFLOP/s** at $K=1024$ | [v5-explore-generator-h100.json](benchmarks/results/v5-explore-generator-h100.json) |
+| **Implicit GEMM Triton $T = W\Phi$ (7-round Philox)** | **1.80 ms** | - | Any weighted-sum stat (**1.91 ms** at default 10 rounds, uncompensated); **271 TFLOP/s** at $K=1024$ | [v5-explore-generator-h100.json](benchmarks/results/v5-explore-generator-h100.json) |
 | AVX-512 C (16 threads, same draws) | - | 92.21 ms | ~13× whole-call GPU lead at 32 threads (est. from 1.88× Rao–Wu scaling) | [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv) |
 
 ### End-to-end workloads, bandwidth ablation, and failure modes
@@ -200,7 +210,7 @@ All numbers below come from measured runs of the **matrix-free weighted sums** a
 | **Survey Rao–Wu** ($n=10^4, B=10^5$, scalar) | H100 **2.39 ms** vs. 32-thread AVX-512 C **30.62 ms** | **12.8× wall-clock** on a single scalar statistic; against 1-thread scalar C (452.7 ms at $B=10^4$), CPU threading + AVX-512 alone gave **149×** first. | [benchmark-h100.csv](benchmarks/results/benchmark-h100.csv) |
 | **H100 → H200** (1.44× HBM bandwidth, same SMs) | Stored $Wy$: **0.286 → 0.204 ms (1.40×)**; Fused kernel: **2.00 → 2.00 ms (1.00×)** | Proves stored $Wy$ is HBM-bandwidth bound (3.92 TB/s on H200) while the narrow-$K$ fused kernel is **instruction-issue bound on Philox**. | [benchmark-h100.csv](benchmarks/results/benchmark-h100.csv), [benchmark-h200.csv](benchmarks/results/benchmark-h200.csv) |
 | **Small isolated call** ([kidney](benchmarks/data/kidney.txt), $n=157, B=2{,}000$) | H100 whole call **122 µs** vs. 16-thread AVX-512 C **103 µs** | **A multi-core CPU is already sufficient and wins** (93% of H100 time is fixed PCIe/launch overhead). Resident inputs + [CUDA Graph](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) drop H100 to **26.4 µs**. | [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv) |
-| **Large-$n$ `float32` accumulation** ($n=10^7$) | Error **9.26×** tolerance (−0.25 SE bias; −0.72 pp BCa/percentile coverage) | Naive `float32` sums silently break coverage at $n=10^7$; compensated or `float64` accumulation is required. | [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv) |
+| **Large-$n$ `float32` accumulation** ($n=10^7$) | Error **9.26×** tolerance (`iid_pairs_plain_global`) / **5.13×** (`iid_pairs_poisson`) | Naive `float32` sums drift well beyond tolerance at $n=10^7$; compensated or `float64` accumulation is required. | [v4-bench-h100.csv](benchmarks/results/v4-bench-h100.csv) |
 
 ---
 
@@ -210,7 +220,7 @@ An adversarial code and numerical audit of the initial prototype identified thre
 
 1. **Per-column dynamic scaling before `float16` `hi`/`lo` split:** Eliminates `float16` overflow ($|\Phi_{ij}| > 65{,}504$) and subnormal underflow ($|\Phi_{ij}| < 6 \times 10^{-5}$), preserving ~22 mantissa bits across column scales (tested from $10^{-12}$ to $10^{12}$).
 2. **2D `uint32` Philox counter `(c0 = q, c1 = b, c2 = 0, c3 = 0)`:** Eliminates 32-bit linear-counter wrap-around when $B \lceil n/8 \rceil > 2^{32}$, supports chunked `row0` execution, and provides a **bit-identical C11/OpenMP CPU twin** (`gb_weights_cpu` / `gb_implicit_gemm_cpu`).
-3. **[Neumaier-compensated](https://doi.org/10.1002/zamm.19740540106) `float32` & exact `float64` accumulation:** Defaults to `accumulate="compensated"` across tile steps (added in `float64` at store time so recovered low bits are never truncated) and provides `accumulate="fp64"` for full IEEE-754 double precision.
+3. **[Neumaier-compensated](https://doi.org/10.1002/zamm.19740540106) `float32` & exact `float64` accumulation:** `accumulate="auto"` defaults to exact `float64` on CPU and Neumaier-compensated `float32` across tiles on Triton/CUDA (added in `float64` at store time so recovered low bits are never truncated), with `accumulate="fp64"` available on GPU as well.
 4. **1-bit Rademacher ([wild bootstrap](https://doi.org/10.1016/j.jeconom.2008.08.003)) weights (`scheme="rademacher"`):** Packs **128 $\pm 1$ weights per Philox4x32 call** (16× fewer PRNG calls than 16-bit Poisson), directly targeting the Philox instruction-issue ceiling identified in the H100/H200 ablation. *(Note: the new `rademacher`, scaling, 2D-counter, and compensated-accumulation paths are unit-tested on CPU and await an H100 benchmark run.)*
 
 ---
@@ -226,21 +236,21 @@ make test USE_CUDA=1      # Compile CUDA kernels with nvcc and run native CUDA +
 make bench USE_CUDA=1     # Run native CUDA benchmark CLI
 ```
 
-All core kernels expose a single C11 header ([include/gpu_bootstrap.h](include/gpu_bootstrap.h)):
+All core kernels expose a single C11 header ([include/gpu_bootstrap.h](include/gpu_bootstrap.h)) returning `gb_status_t`:
 
 ```c
 #include "gpu_bootstrap.h"
 
-/* Matrix-free T = W Phi in C11/OpenMP (never allocates the B x n weight matrix W). */
-gb_implicit_gemm_cpu(phi, n, k, B, /*seed=*/42,
-                     GB_WEIGHT_POISSON, /*bits=*/16, /*rounds=*/10,
-                     /*row0=*/0, GB_ACCUM_COMPENSATED, /*block_n=*/64,
-                     /*simulate_fp16_split=*/0, /*threads=*/0, out);
+/* Matrix-free T = W Phi in C11/OpenMP (pass NULL for default exact fp64 Poisson(1)). */
+gb_gemm_opts_t opts = gb_gemm_opts_default();
+opts.scheme = GB_WEIGHT_POISSON;
+opts.accum = GB_ACCUM_FP64;
+gb_status_t st = gb_implicit_gemm_cpu(phi, n, k, B, 42ULL, &opts, out);
 
 /* Stratified Rao-Wu bootstrap on Apple Metal or NVIDIA CUDA (same Philox draws). */
-gb_metal_rao_wu(y32, offset32, scale32, H, B, 0, k0, k1, 0, 128, out32, NULL, &gpu_ms);
-gb_cuda_rao_wu(y32, offset32, scale32, H, B, 0, k0, k1, 0, GB_CUDA_RAO_WU_WARP_SHARED,
-               256, out32, NULL, &gpu_ms);
+st = gb_metal_rao_wu(ytilde32, offset32, scale32, H, B_u32, 0, k0, k1, 0, 0, out32, NULL, &gpu_ms);
+st = gb_cuda_rao_wu(ytilde32, offset32, scale32, H, B_u32, 0, k0, k1, 0,
+                    GB_CUDA_RAO_WU_WARP_SHARED, 256, out32, NULL, &gpu_ms);
 ```
 
 ### Thin Python Bindings
@@ -255,13 +265,13 @@ pytest
 import numpy as np
 import gpu_bootstrap as gb
 
-# Matrix-free weighted sums T = W Phi: C11/OpenMP on CPU, fused Triton kernel on CUDA torch.Tensor
+# Matrix-free weighted sums T = W Phi: C11/OpenMP fp64 on CPU, fused Triton kernel on CUDA tensor
 kidney = np.loadtxt("benchmarks/data/kidney.txt", skiprows=1)
 pairs = kidney - kidney.mean(axis=0)
 x, y = pairs[:, 0], pairs[:, 1]
 Phi = np.column_stack([np.ones_like(x), x, y, x * x, y * y, x * y])
 
-T = gb.bootstrap_sums(Phi, B=10_000, seed=42, scheme="poisson", accumulate="compensated")
+T = gb.bootstrap_sums(Phi, B=10_000, seed=42, scheme="poisson")
 m, sx, sy, sxx, syy, sxy = T.T
 r_star = (sxy - sx * sy / m) / np.sqrt((sxx - sx**2 / m) * (syy - sy**2 / m))
 print(f"Bootstrap SE: {r_star.std(ddof=1):.4f}")
@@ -272,7 +282,7 @@ sample = gb.StratifiedSample.from_strata(
     strata=np.array([0, 0, 0, 1, 1, 1]),
     stratum_sizes=np.array([100, 200]),
 )
-devs, _ = gb.rao_wu(sample, B=20_000, key=gb.seed_to_key(42), backend="cpu-simd")
+devs, _ = gb.rao_wu(sample, B=20_000, seed=42, backend="auto")
 print(f"Exact HT var: {sample.exact_variance:.2f} | Bootstrap var: {devs.var(ddof=1):.2f}")
 ```
 
@@ -285,9 +295,9 @@ print(f"Exact HT var: {sample.exact_variance:.2f} | Bootstrap var: {devs.var(ddo
   - [src/cpu/](src/cpu): OpenMP + AVX-512 kernels ([rao_wu.c](src/cpu/rao_wu.c), [iid.c](src/cpu/iid.c)), matrix-free C11/OpenMP implicit GEMM ([implicit_gemm.c](src/cpu/implicit_gemm.c)), exact jackknife and BCa/percentile/standard intervals ([stats.c](src/cpu/stats.c)), and runtime introspection ([runtime.c](src/cpu/runtime.c)).
   - [src/cuda/](src/cuda): CUDA device kernels and native `nvcc` host launchers + CUDA Graph handles ([rao_wu.cu](src/cuda/rao_wu.cu), [iid.cu](src/cuda/iid.cu)).
   - [src/metal/](src/metal): Apple Silicon Metal compute shader ([rao_wu.metal](src/metal/rao_wu.metal)) and native Objective-C Metal runtime host ([metal_host.m](src/metal/metal_host.m), zero PyTorch required).
-- **[tests/](tests)** and **[bench/](bench)**: Zero-Python native test and benchmark suites ([test_core.c](tests/test_core.c), [test_cuda.cu](tests/test_cuda.cu), [bench_main.c](bench/bench_main.c), [bench_cuda.cu](bench/bench_cuda.cu)) plus thin binding + SciPy BCa verification ([test_python_bindings.py](tests/test_python_bindings.py)).
+- **[tests/](tests)**: Zero-Python native test suites ([test_core.c](tests/test_core.c), [test_cuda.cu](tests/test_cuda.cu)) plus thin Python binding and SciPy BCa verification ([test_python_bindings.py](tests/test_python_bindings.py)).
 - **[python/gpu_bootstrap/](python/gpu_bootstrap)**: Thin Python wrapper over `libgpubootstrap` ([_lib.py](python/gpu_bootstrap/_lib.py), [__init__.py](python/gpu_bootstrap/__init__.py), [survey.py](python/gpu_bootstrap/survey.py)) and the `@triton.jit` Tensor Core implicit GEMM kernel ([triton_gemm.py](python/gpu_bootstrap/triton_gemm.py)).
-- **[benchmarks/](benchmarks)**: Fair framework comparison ports ([python_ports.py](benchmarks/python_ports.py): NumPy, PyTorch, `torch.compile`, CuPy, JAX, SciPy), [CASI kidney data](benchmarks/data/kidney.txt), and raw audited H100, H200, and Apple M4 Pro CSV/JSON/SASS runs in [benchmarks/results/](benchmarks/results).
+- **[benchmarks/](benchmarks)**: Standalone native C/Metal/CUDA benchmark CLIs ([benchmarks/native/](benchmarks/native): [bench_main.c](benchmarks/native/bench_main.c), [bench_cuda.cu](benchmarks/native/bench_cuda.cu)), fair framework comparison ports ([python_ports.py](benchmarks/python_ports.py)), [CASI kidney data](benchmarks/data/kidney.txt), and audited H100, H200, and Apple M4 Pro CSV/JSON/SASS runs in [benchmarks/results/](benchmarks/results).
 - **[docs/roofline-guide.md](docs/roofline-guide.md)**: *Which algorithms gain on a GPU, and how to tell*, a primary-source-cited, 9-question quantitative checklist applied step-by-step to the bootstrap.
 
 ## License

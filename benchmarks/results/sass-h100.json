@@ -1,5 +1,5 @@
 {
-  "kernel": "rao_wu_philox, the block variant of CUDA_KERNEL (kernels.py)",
+  "kernel": "rao_wu_philox (block variant, src/cuda/rao_wu.cu)",
   "target": "sm_90 (H100)",
   "compiler": {
     "nvrtc": "13.0",

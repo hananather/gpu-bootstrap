@@ -9,12 +9,15 @@
  *   5. Matrix-free implicit GEMM T = W Phi (Poisson 16/32-bit, Rademacher 1-bit,
  *      dynamic fp16 scaling, 2D Philox counter > 2^31, Neumaier compensation)
  *   6. CASI kidney dataset correlation, O(n) jackknife, and BCa/percentile/std CIs
- *   7. Native Apple Silicon Metal GPU execution vs C CPU reference (on macOS)
+ *   7. Defensive edge cases: zero variance, BCa poles/NaN, rounding-mode independence,
+ *      fp64 + fp16-split, singleton strata, and invalid argument rejection
+ *   8. Native Apple Silicon Metal GPU execution vs C CPU reference (on macOS)
  */
 
 #include "gpu_bootstrap.h"
 #include "philox_cpu.h"
 
+#include <fenv.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,7 +51,6 @@ static int g_skipped = 0;
     }                                                                                      \
   } while (0)
 
-/* Deterministic splitmix64 helper for synthetic test data. */
 static uint64_t splitmix64(uint64_t* state) {
   uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
   z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
@@ -57,7 +59,7 @@ static uint64_t splitmix64(uint64_t* state) {
 }
 
 static double rand_uniform(uint64_t* state) {
-  return (double)(splitmix64(state) >> 11) * (1.0 / 9007199254740992.0);
+  return (double)(splitmix64(state) >> 11) * 0x1.0p-53;
 }
 
 /* 1. Random123 known-answer Philox4x32-10 test vectors. */
@@ -80,7 +82,7 @@ static int test_philox_random123_vectors(void) {
 
   for (int i = 0; i < 3; ++i) {
     uint32_t c[4] = {counters[i][0], counters[i][1], counters[i][2], counters[i][3]};
-    gb_philox4x32_r(c, keys[i][0], keys[i][1], 10);
+    CHECK(gb_philox4x32_r(c, keys[i][0], keys[i][1], 10) == GB_OK, "gb_philox4x32_r failed");
     for (int e = 0; e < 4; ++e) {
       CHECK(c[e] == expected[i][e], "Philox4x32-10 mismatch vs Random123 vector");
     }
@@ -90,7 +92,6 @@ static int test_philox_random123_vectors(void) {
 
 /* 2. Lemire exact uniformity (8-bit proof) and rejection retry at n_h = 300,001. */
 static int test_lemire_uniformity_and_retry(void) {
-  /* Exhaustive 8-bit check for n = 6: Lemire is exact (42 each), modulo is biased. */
   int counts[6] = {0};
   int n8 = 6;
   int thresh8 = (256 - n8) % n8;
@@ -100,14 +101,13 @@ static int test_lemire_uniformity_and_retry(void) {
   }
   for (int i = 0; i < 6; ++i) CHECK(counts[i] == 256 / 6, "8-bit Lemire not exactly uniform");
 
-  /* Rejection retry check for n_h = 300,001 (expected ~11 rejections in 300,000 draws). */
   int64_t n_h = 300001;
   int64_t draws = n_h - 1;
   uint32_t k0 = 0x12345678u, k1 = 0x9ABCDEF0u;
   uint32_t* idx = (uint32_t*)malloc((size_t)draws * sizeof(uint32_t));
   CHECK(idx != NULL, "malloc failed");
 
-  gb_draw_indices_cpu(n_h, 1, draws, 0u, 0, k0, k1, idx);
+  CHECK(gb_draw_indices_cpu(n_h, 1, draws, 0u, 0, k0, k1, idx) == GB_OK, "draw_indices failed");
 
   uint32_t threshold = (0u - (uint32_t)n_h) % (uint32_t)n_h;
   int rejected_seen = 0;
@@ -142,8 +142,7 @@ static int test_rao_wu_cpu_and_ht_variance(void) {
   const int64_t N_h[4] = {50, 400, 9, 2000};
   int64_t offset[5] = {0};
   for (int64_t h = 0; h < H; ++h) offset[h + 1] = offset[h] + n_h[h];
-  int64_t n = offset[H];
-  int64_t draws = n - H;
+  int64_t n = offset[H], draws = n - H;
 
   double* y = (double*)malloc((size_t)n * sizeof(double));
   double* ytilde = (double*)malloc((size_t)n * sizeof(double));
@@ -170,17 +169,23 @@ static int test_rao_wu_cpu_and_ht_variance(void) {
                     (double)n_h[h];
   }
 
-  /* Compare scalar vs SIMD on B = 64 with recorded indices. */
   int64_t B_chk = 64;
   uint32_t k0 = 0xCAFEBABEu, k1 = 0x01234567u;
   double* out_sc = (double*)malloc((size_t)B_chk * sizeof(double));
   double* out_si = (double*)malloc((size_t)B_chk * sizeof(double));
+  double* out_half = (double*)malloc((size_t)B_chk * sizeof(double));
   uint32_t* idx_sc = (uint32_t*)malloc((size_t)(B_chk * draws) * sizeof(uint32_t));
   uint32_t* idx_si = (uint32_t*)malloc((size_t)(B_chk * draws) * sizeof(uint32_t));
-  CHECK(out_sc && out_si && idx_sc && idx_si, "malloc failed");
+  int64_t B_mc = 20000;
+  double* mc = (double*)malloc((size_t)B_mc * sizeof(double));
+  CHECK(out_sc && out_si && out_half && idx_sc && idx_si && mc, "malloc failed");
 
-  gb_rao_wu_cpu(ytilde, offset, scale, H, B_chk, 11, k0, k1, B_chk, 2, out_sc, idx_sc);
-  gb_rao_wu_cpu_simd(ytilde, offset, scale, H, B_chk, 11, k0, k1, B_chk, 2, out_si, idx_si);
+  CHECK(gb_rao_wu_cpu(ytilde, offset, scale, H, B_chk, 11, k0, k1, B_chk, 2, out_sc, idx_sc) ==
+            GB_OK,
+        "gb_rao_wu_cpu failed");
+  CHECK(gb_rao_wu_cpu_simd(ytilde, offset, scale, H, B_chk, 11, k0, k1, B_chk, 2, out_si, idx_si) ==
+            GB_OK,
+        "gb_rao_wu_cpu_simd failed");
 
   CHECK(memcmp(idx_sc, idx_si, (size_t)(B_chk * draws) * sizeof(uint32_t)) == 0,
         "Rao-Wu scalar vs SIMD indices differ");
@@ -193,18 +198,17 @@ static int test_rao_wu_cpu_and_ht_variance(void) {
   }
   CHECK(max_diff <= 1e-12 * max_ref, "Rao-Wu scalar vs SIMD float64 mismatch");
 
-  /* Batch invariance: [11..35) + [35..75) matches [11..75). */
-  double* out_half = (double*)malloc((size_t)B_chk * sizeof(double));
-  gb_rao_wu_cpu_simd(ytilde, offset, scale, H, 24, 11, k0, k1, 0, 2, out_half, NULL);
-  gb_rao_wu_cpu_simd(ytilde, offset, scale, H, 40, 35, k0, k1, 0, 2, out_half + 24, NULL);
+  CHECK(gb_rao_wu_cpu_simd(ytilde, offset, scale, H, 24, 11, k0, k1, 0, 2, out_half, NULL) == GB_OK,
+        "chunk 1 failed");
+  CHECK(gb_rao_wu_cpu_simd(ytilde, offset, scale, H, 40, 35, k0, k1, 0, 2, out_half + 24, NULL) ==
+            GB_OK,
+        "chunk 2 failed");
   for (int64_t b = 0; b < B_chk; ++b) {
     CHECK(fabs(out_half[b] - out_si[b]) <= 1e-12 * max_ref, "Rao-Wu batch chunking mismatch");
   }
 
-  /* Statistical law: B = 20,000 replicates variance agrees with exact HT variance. */
-  int64_t B_mc = 20000;
-  double* mc = (double*)malloc((size_t)B_mc * sizeof(double));
-  gb_rao_wu_cpu_simd(ytilde, offset, scale, H, B_mc, 0, k0, k1, 0, 0, mc, NULL);
+  CHECK(gb_rao_wu_cpu_simd(ytilde, offset, scale, H, B_mc, 0, k0, k1, 0, 0, mc, NULL) == GB_OK,
+        "MC Rao-Wu failed");
   double mean = 0.0;
   for (int64_t b = 0; b < B_mc; ++b) mean += mc[b];
   mean /= (double)B_mc;
@@ -214,13 +218,12 @@ static int test_rao_wu_cpu_and_ht_variance(void) {
     var += d * d;
   }
   var /= (double)(B_mc - 1);
-  double rel_err = fabs(var - exact_ht_var) / exact_ht_var;
-  CHECK(rel_err < 0.04, "Rao-Wu Monte Carlo variance diverged from exact HT variance");
+  CHECK(fabs(var - exact_ht_var) / exact_ht_var < 0.04, "Rao-Wu variance diverged from HT");
 
   free(mc);
-  free(out_half);
   free(idx_si);
   free(idx_sc);
+  free(out_half);
   free(out_si);
   free(out_sc);
   free(ytilde);
@@ -254,8 +257,11 @@ static int test_iid_moments_scalar_vs_simd(void) {
 
       for (int64_t i = 0; i < R * n * C; ++i) F[i] = (float)(2.0 * rand_uniform(&st) - 1.0);
 
-      gb_iid_moments_cpu(F, R, n, C, B, 5, k0, k1, B, 2, out_sc, idx_sc);
-      gb_iid_moments_cpu_simd(F, R, n, C, B, 5, k0, k1, B, 2, out_si, idx_si);
+      /* Pass record = B + 10 to verify record > B clamping does not OOB with R > 1. */
+      CHECK(gb_iid_moments_cpu(F, R, n, C, B, 5, k0, k1, B + 10, 2, out_sc, idx_sc) == GB_OK,
+            "gb_iid_moments_cpu failed");
+      CHECK(gb_iid_moments_cpu_simd(F, R, n, C, B, 5, k0, k1, B + 10, 2, out_si, idx_si) == GB_OK,
+            "gb_iid_moments_cpu_simd failed");
 
       CHECK(memcmp(idx_sc, idx_si, (size_t)(R * B * n) * sizeof(uint32_t)) == 0,
             "i.i.d. scalar vs SIMD indices differ");
@@ -280,13 +286,13 @@ static int test_iid_moments_scalar_vs_simd(void) {
 
 /* 5. Matrix-free implicit GEMM T = W Phi: scaling, 2D counter, Neumaier, distributions. */
 static int test_implicit_gemm_properties(void) {
-  /* (a) Dynamic per-column scaling across 24 orders of magnitude + zero column. */
   int64_t n = 256, k = 4, B = 64;
   double scales[4] = {1e12, 1e-12, 1e5, 0.0};
   double* Phi = (double*)malloc((size_t)(n * k) * sizeof(double));
   double* T_ref = (double*)malloc((size_t)(B * k) * sizeof(double));
   double* T_sim = (double*)malloc((size_t)(B * k) * sizeof(double));
-  CHECK(Phi && T_ref && T_sim, "malloc failed");
+  double* T_fp64_split = (double*)malloc((size_t)(B * k) * sizeof(double));
+  CHECK(Phi && T_ref && T_sim && T_fp64_split, "malloc failed");
 
   uint64_t st = 1234;
   for (int64_t i = 0; i < n; ++i) {
@@ -295,45 +301,63 @@ static int test_implicit_gemm_properties(void) {
     }
   }
 
-  gb_implicit_gemm_cpu(Phi, n, k, B, 7, GB_WEIGHT_POISSON, 16, 10, 0, GB_ACCUM_FP64, 64, 0, 2,
-                       T_ref);
-  gb_implicit_gemm_cpu(Phi, n, k, B, 7, GB_WEIGHT_POISSON, 16, 10, 0, GB_ACCUM_COMPENSATED, 64, 1,
-                       2, T_sim);
+  gb_gemm_opts_t opts = gb_gemm_opts_default();
+  opts.threads = 2;
+  CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_ref) == GB_OK, "fp64 ref failed");
+
+  opts.accum = GB_ACCUM_COMPENSATED;
+  opts.simulate_fp16_split = 1;
+  CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_sim) == GB_OK, "fp16 split comp failed");
+
+  /* Verify fp64 + simulate_fp16_split does not silently downgrade to fp32. */
+  opts.accum = GB_ACCUM_FP64;
+  CHECK(gb_implicit_gemm_cpu(Phi, n, k, B, 7, &opts, T_fp64_split) == GB_OK,
+        "fp16 split fp64 failed");
 
   for (int64_t c = 0; c < 3; ++c) {
-    double max_ref = 0.0, max_err = 0.0;
+    double max_ref = 0.0, max_err = 0.0, max_err64 = 0.0;
     for (int64_t b = 0; b < B; ++b) {
       double v = T_sim[b * k + c];
       CHECK(isfinite(v), "fp16-split produced non-finite value");
       double r = fabs(T_ref[b * k + c]);
       double e = fabs(v - T_ref[b * k + c]);
+      double e64 = fabs(T_fp64_split[b * k + c] - T_ref[b * k + c]);
       if (r > max_ref) max_ref = r;
       if (e > max_err) max_err = e;
+      if (e64 > max_err64) max_err64 = e64;
     }
     CHECK(max_err / max_ref < 1e-5, "fp16-split relative error exceeded 1e-5");
+    CHECK(max_err64 / max_ref < 1e-5, "fp64 fp16-split relative error exceeded 1e-5");
   }
   for (int64_t b = 0; b < B; ++b) CHECK(T_sim[b * k + 3] == 0.0, "zero column not exact zero");
+  free(T_fp64_split);
   free(T_sim);
   free(T_ref);
   free(Phi);
 
-  /* (b) 2D Philox counter chunking + no 32-bit wrap-around past 2^31. */
+  /* 2D Philox counter chunking + no 32-bit wrap-around past 2^31. */
   int64_t nw = 200, Bw = 32;
   int32_t* W_full = (int32_t*)malloc((size_t)(Bw * nw) * sizeof(int32_t));
   int32_t* W_part = (int32_t*)malloc((size_t)(Bw * nw) * sizeof(int32_t));
   int32_t* W_high = (int32_t*)malloc((size_t)(8 * nw) * sizeof(int32_t));
   CHECK(W_full && W_part && W_high, "malloc failed");
 
-  const int schemes[3][2] = {{GB_WEIGHT_POISSON, 16}, {GB_WEIGHT_POISSON, 32}, {GB_WEIGHT_RADEMACHER, 16}};
+  const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON, GB_WEIGHT_RADEMACHER};
+  const int bits_list[3] = {16, 32, 16};
   for (int s = 0; s < 3; ++s) {
-    gb_weights_cpu(nw, Bw, 123456789ULL, schemes[s][0], schemes[s][1], 10, 0, 2, W_full);
-    gb_weights_cpu(nw, 13, 123456789ULL, schemes[s][0], schemes[s][1], 10, 0, 2, W_part);
-    gb_weights_cpu(nw, Bw - 13, 123456789ULL, schemes[s][0], schemes[s][1], 10, 13, 2,
-                   W_part + 13 * nw);
+    gb_gemm_opts_t wo = gb_gemm_opts_default();
+    wo.scheme = schemes[s];
+    wo.bits = bits_list[s];
+    wo.threads = 2;
+    CHECK(gb_weights_cpu(nw, Bw, 123456789ULL, &wo, W_full) == GB_OK, "W_full failed");
+    CHECK(gb_weights_cpu(nw, 13, 123456789ULL, &wo, W_part) == GB_OK, "W_part1 failed");
+    wo.row0 = 13;
+    CHECK(gb_weights_cpu(nw, Bw - 13, 123456789ULL, &wo, W_part + 13 * nw) == GB_OK,
+          "W_part2 failed");
     CHECK(memcmp(W_full, W_part, (size_t)(Bw * nw) * sizeof(int32_t)) == 0,
           "row0 chunking mismatch");
-    int64_t big_row0 = ((int64_t)1 << 31) + 17;
-    gb_weights_cpu(nw, 8, 123456789ULL, schemes[s][0], schemes[s][1], 10, big_row0, 2, W_high);
+    wo.row0 = ((int64_t)1 << 31) + 17;
+    CHECK(gb_weights_cpu(nw, 8, 123456789ULL, &wo, W_high) == GB_OK, "W_high failed");
     CHECK(memcmp(W_full, W_high, (size_t)(8 * nw) * sizeof(int32_t)) != 0,
           "high row0 wrapped onto row 0");
   }
@@ -341,19 +365,22 @@ static int test_implicit_gemm_properties(void) {
   free(W_part);
   free(W_full);
 
-  /* (c) Neumaier compensated fp32 eliminates large-n tile drift vs naive fp32. */
+  /* Neumaier compensated fp32 eliminates large-n tile drift vs naive fp32. */
   int64_t n_drift = 32768, B_drift = 16;
   double* y_drift = (double*)malloc((size_t)n_drift * sizeof(double));
   double out_f64[16], out_naive[16], out_comp[16];
   CHECK(y_drift != NULL, "malloc failed");
   for (int64_t i = 0; i < n_drift; ++i) y_drift[i] = (i < 64) ? 1.0e6 : 1.0;
 
-  gb_implicit_gemm_cpu(y_drift, n_drift, 1, B_drift, 11, GB_WEIGHT_POISSON, 16, 10, 0,
-                       GB_ACCUM_FP64, 64, 0, 2, out_f64);
-  gb_implicit_gemm_cpu(y_drift, n_drift, 1, B_drift, 11, GB_WEIGHT_POISSON, 16, 10, 0,
-                       GB_ACCUM_FP32, 64, 0, 2, out_naive);
-  gb_implicit_gemm_cpu(y_drift, n_drift, 1, B_drift, 11, GB_WEIGHT_POISSON, 16, 10, 0,
-                       GB_ACCUM_COMPENSATED, 64, 0, 2, out_comp);
+  gb_gemm_opts_t od = gb_gemm_opts_default();
+  od.threads = 2;
+  CHECK(gb_implicit_gemm_cpu(y_drift, n_drift, 1, B_drift, 11, &od, out_f64) == GB_OK, "f64 failed");
+  od.accum = GB_ACCUM_FP32;
+  CHECK(gb_implicit_gemm_cpu(y_drift, n_drift, 1, B_drift, 11, &od, out_naive) == GB_OK,
+        "fp32 failed");
+  od.accum = GB_ACCUM_COMPENSATED;
+  CHECK(gb_implicit_gemm_cpu(y_drift, n_drift, 1, B_drift, 11, &od, out_comp) == GB_OK,
+        "comp failed");
 
   double err_naive = 0.0, err_comp = 0.0;
   for (int64_t b = 0; b < B_drift; ++b) {
@@ -366,11 +393,11 @@ static int test_implicit_gemm_properties(void) {
   CHECK(err_comp < 1e-6, "expected Neumaier fp32 to match fp64 within 1e-6");
   free(y_drift);
 
-  /* (d) Poisson(1) & Rademacher weight distribution moments. */
+  /* Poisson(1) & Rademacher weight distribution moments. */
   int64_t nd = 512, Bd = 1000;
   int32_t* W = (int32_t*)malloc((size_t)(nd * Bd) * sizeof(int32_t));
   CHECK(W != NULL, "malloc failed");
-  gb_weights_cpu(nd, Bd, 2026ULL, GB_WEIGHT_POISSON, 16, 10, 0, 0, W);
+  CHECK(gb_weights_cpu(nd, Bd, 2026ULL, NULL, W) == GB_OK, "Poisson weights failed");
   double sum = 0.0, sum2 = 0.0;
   for (int64_t i = 0; i < nd * Bd; ++i) {
     sum += (double)W[i];
@@ -380,7 +407,9 @@ static int test_implicit_gemm_properties(void) {
   double var = sum2 / (double)(nd * Bd) - mean * mean;
   CHECK(fabs(mean - 1.0) < 0.01 && fabs(var - 1.0) < 0.02, "Poisson(1) moments out of tolerance");
 
-  gb_weights_cpu(nd, Bd, 2026ULL, GB_WEIGHT_RADEMACHER, 16, 10, 0, 0, W);
+  gb_gemm_opts_t wr = gb_gemm_opts_default();
+  wr.scheme = GB_WEIGHT_RADEMACHER;
+  CHECK(gb_weights_cpu(nd, Bd, 2026ULL, &wr, W) == GB_OK, "Rademacher weights failed");
   sum = 0.0;
   sum2 = 0.0;
   for (int64_t i = 0; i < nd * Bd; ++i) {
@@ -398,7 +427,7 @@ static int test_implicit_gemm_properties(void) {
 /* 6. CASI kidney dataset (157 pairs, r = -0.572), jackknife, and BCa intervals. */
 static int test_kidney_stats_and_bca(void) {
   FILE* fp = fopen("benchmarks/data/kidney.txt", "r");
-  if (!fp) return 2; /* Skip cleanly if run outside repo root. */
+  if (!fp) return 2;
 
   char header[256];
   if (!fgets(header, sizeof(header), fp)) {
@@ -435,12 +464,11 @@ static int test_kidney_stats_and_bca(void) {
     total[4] += x * y;
   }
   double theta = 0.0;
-  gb_correlation_from_sums(total, 1, n, &theta);
+  CHECK(gb_correlation_from_sums(total, 1, n, &theta) == GB_OK, "correlation failed");
   CHECK(fabs(theta - (-0.572)) < 0.001, "kidney correlation != -0.572 (CASI p. 157)");
 
-  /* Verify O(n) jackknife against direct O(n^2) leave-one-out computation. */
   double jack[157];
-  gb_jackknife_correlation(F, n, jack);
+  CHECK(gb_jackknife_correlation(F, n, jack) == GB_OK, "jackknife failed");
   for (int64_t drop = 0; drop < n; ++drop) {
     double s[5] = {0.0};
     for (int64_t i = 0; i < n; ++i) {
@@ -449,21 +477,23 @@ static int test_kidney_stats_and_bca(void) {
       s[0] += x; s[1] += y; s[2] += x * x; s[3] += y * y; s[4] += x * y;
     }
     double r_direct = 0.0;
-    gb_correlation_from_sums(s, 1, n - 1, &r_direct);
+    CHECK(gb_correlation_from_sums(s, 1, n - 1, &r_direct) == GB_OK, "direct corr failed");
     CHECK(fabs(jack[drop] - r_direct) < 1e-12, "O(n) jackknife mismatch vs direct O(n^2)");
   }
 
-  /* Run B = 2000 replicates and verify sensible ordered standard / percentile / BCa CIs. */
   int64_t B = 2000;
   double* sums = (double*)malloc((size_t)(B * 5) * sizeof(double));
   double* reps = (double*)malloc((size_t)B * sizeof(double));
   CHECK(sums && reps, "malloc failed");
-  gb_iid_moments_cpu_simd(F, 1, n, 2, B, 0, 0x11112222u, 0x33334444u, 0, 0, sums, NULL);
-  gb_correlation_from_sums(sums, B, n, reps);
+  CHECK(gb_iid_moments_cpu_simd(F, 1, n, 2, B, 0, 0x11112222u, 0x33334444u, 0, 0, sums, NULL) ==
+            GB_OK,
+        "iid moments failed");
+  CHECK(gb_correlation_from_sums(sums, B, n, reps) == GB_OK, "rep correlations failed");
 
   double ci_std[2], ci_pct[2], ci_bca[2];
-  int rc = gb_intervals_from_replicates(reps, B, theta, jack, n, 0.05, ci_std, ci_pct, ci_bca);
-  CHECK(rc == GB_OK, "gb_intervals_from_replicates failed");
+  CHECK(gb_intervals_from_replicates(reps, B, theta, jack, n, 0.05, ci_std, ci_pct, ci_bca) ==
+            GB_OK,
+        "intervals failed");
   CHECK(ci_std[0] < theta && theta < ci_std[1], "theta outside standard CI");
   CHECK(ci_pct[0] < theta && theta < ci_pct[1], "theta outside percentile CI");
   CHECK(ci_bca[0] < theta && theta < ci_bca[1], "theta outside BCa CI");
@@ -474,7 +504,92 @@ static int test_kidney_stats_and_bca(void) {
   return 0;
 }
 
-/* 7. Native Apple Silicon Metal GPU parity against C CPU reference. */
+/* 7. Defensive edge cases: zero variance, BCa poles/NaN, rounding mode, invalid args. */
+static int test_edge_cases(void) {
+  /* Zero-variance and negative-rounding-drift correlation. */
+  double bad_sums[2][5] = {
+      {10.0, 10.0, 10.0, 10.0, 10.0}, /* dx = 0, dy = 0 for n = 10 */
+      {10.0, 10.0, 9.99, 9.99, 10.0}, /* dx < 0 and dy < 0 -> must return 0.0, not garbage */
+  };
+  double r_out[2] = {-99.0, -99.0};
+  CHECK(gb_correlation_from_sums(&bad_sums[0][0], 2, 10, r_out) == GB_OK, "corr bad_sums failed");
+  CHECK(r_out[0] == 0.0 && r_out[1] == 0.0, "degenerate variance did not yield 0.0 correlation");
+
+  /* BCa with constant jackknife (sum2 == 0), p0 == 0, and extreme acceleration pole. */
+  double reps[8] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0};
+  double jack_const[4] = {4.5, 4.5, 4.5, 4.5};
+  double jack_skew[4] = {0.0, 0.0, 0.0, -100.0}; /* strong positive acceleration a */
+  double ci_std[2], ci_pct[2], ci_bca[2];
+
+  CHECK(gb_intervals_from_replicates(reps, 8, 4.5, jack_const, 4, 0.05, ci_std, ci_pct, ci_bca) ==
+            GB_OK,
+        "BCa constant jackknife failed");
+  CHECK(isfinite(ci_bca[0]) && isfinite(ci_bca[1]) && ci_bca[0] <= ci_bca[1],
+        "BCa constant jackknife produced NaN or inverted CI");
+
+  CHECK(gb_intervals_from_replicates(reps, 8, 0.0, jack_const, 4, 0.05, ci_std, ci_pct, ci_bca) ==
+            GB_OK,
+        "BCa p0 == 0 failed");
+  CHECK(ci_bca[0] == 1.0 && ci_bca[1] == 1.0, "BCa p0 == 0 unexpected bounds");
+
+  CHECK(gb_intervals_from_replicates(reps, 8, 7.5, jack_skew, 4, 0.05, ci_std, ci_pct, ci_bca) ==
+            GB_OK,
+        "BCa pole test failed");
+  CHECK(isfinite(ci_bca[0]) && isfinite(ci_bca[1]) && ci_bca[0] <= ci_bca[1],
+        "BCa pole produced inverted or NaN interval");
+
+  /* Invalid arguments must be rejected cleanly. */
+  CHECK(gb_intervals_from_replicates(reps, 8, 4.5, NULL, 0, 0.05, ci_std, ci_pct, ci_bca) ==
+            GB_ERR_INVALID_ARG,
+        "expected error when out_bca != NULL without jackknife");
+  CHECK(gb_intervals_from_replicates(reps, 8, 4.5, jack_const, 4, NAN, ci_std, ci_pct, ci_bca) ==
+            GB_ERR_INVALID_ARG,
+        "expected error on NaN alpha");
+  double reps_nan[4] = {1.0, NAN, 3.0, 4.0};
+  CHECK(gb_intervals_from_replicates(reps_nan, 4, 2.0, jack_const, 4, 0.05, ci_std, ci_pct,
+                                     ci_bca) == GB_ERR_INVALID_ARG,
+        "expected error on NaN replicate");
+
+  /* Rao-Wu invalid offset (empty stratum n_h == 0) rejected; all-singleton (draws == 0) works. */
+  double y_s[2] = {0.0, 0.0}, sc_s[2] = {0.0, 0.0}, out_s[4] = {1.0, 1.0, 1.0, 1.0};
+  int64_t bad_off[3] = {0, 0, 2};
+  int64_t single_off[3] = {0, 1, 2};
+  CHECK(gb_rao_wu_cpu(y_s, bad_off, sc_s, 2, 4, 0, 1u, 2u, 0, 1, out_s, NULL) == GB_ERR_INVALID_ARG,
+        "expected error on n_h == 0 stratum");
+  CHECK(gb_rao_wu_cpu(y_s, single_off, sc_s, 2, 4, 0, 1u, 2u, 2, 1, out_s, NULL) == GB_OK,
+        "singleton strata failed");
+  CHECK(out_s[0] == 0.0 && out_s[3] == 0.0, "singleton strata nonzero output");
+
+  /* i.i.d. invalid n == 0 and C == 3 rejected cleanly (no SIGFPE). */
+  float f_dummy[4] = {0.0f};
+  double d_dummy[4] = {0.0};
+  CHECK(gb_iid_moments_cpu(f_dummy, 1, 0, 2, 4, 0, 1u, 2u, 0, 1, d_dummy, NULL) ==
+            GB_ERR_INVALID_ARG,
+        "expected error on n == 0");
+  CHECK(gb_iid_moments_cpu(f_dummy, 1, 2, 3, 4, 0, 1u, 2u, 0, 1, d_dummy, NULL) ==
+            GB_ERR_INVALID_ARG,
+        "expected error on C == 3");
+
+  /* round_to_fp16 independence from dynamic FP rounding mode (FE_TOWARDZERO vs FE_TONEAREST). */
+  double phi_r[8] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
+  double out_near[4], out_zero[4];
+  gb_gemm_opts_t ro = gb_gemm_opts_default();
+  ro.accum = GB_ACCUM_FP64;
+  ro.simulate_fp16_split = 1;
+  ro.threads = 1;
+  int saved_rm = fegetround();
+  fesetround(FE_TONEAREST);
+  CHECK(gb_implicit_gemm_cpu(phi_r, 8, 1, 4, 99, &ro, out_near) == GB_OK, "FE_TONEAREST failed");
+  fesetround(FE_TOWARDZERO);
+  CHECK(gb_implicit_gemm_cpu(phi_r, 8, 1, 4, 99, &ro, out_zero) == GB_OK, "FE_TOWARDZERO failed");
+  fesetround(saved_rm);
+  for (int b = 0; b < 4; ++b) {
+    CHECK(fabs(out_near[b] - out_zero[b]) <= 1e-12, "fp16 split depended on rounding mode");
+  }
+  return 0;
+}
+
+/* 8. Native Apple Silicon Metal GPU parity against C CPU reference. */
 static int test_metal_rao_wu_parity(void) {
   if (!gb_metal_available()) return 2;
 
@@ -487,8 +602,7 @@ static int test_metal_rao_wu_parity(void) {
     offset32[h + 1] = offset32[h] + n_h[h];
     offset64[h + 1] = (int64_t)offset32[h + 1];
   }
-  uint32_t n = offset32[H];
-  uint32_t draws = n - H;
+  uint32_t n = offset32[H], draws = n - H;
 
   double* y64 = (double*)malloc((size_t)n * sizeof(double));
   float* y32 = (float*)malloc((size_t)n * sizeof(float));
@@ -521,11 +635,13 @@ static int test_metal_rao_wu_parity(void) {
   uint32_t* idx_gpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
   CHECK(out_cpu && out_gpu && idx_cpu && idx_gpu, "malloc failed");
 
-  gb_rao_wu_cpu(y64, offset64, scale64, H, B, start, k0, k1, record, 2, out_cpu, idx_cpu);
+  CHECK(gb_rao_wu_cpu(y64, offset64, scale64, H, B, start, k0, k1, record, 2, out_cpu, idx_cpu) ==
+            GB_OK,
+        "CPU Rao-Wu failed");
   double ms = 0.0;
-  int rc = gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, record, 128, out_gpu,
-                           idx_gpu, &ms);
-  CHECK(rc == GB_OK, "gb_metal_rao_wu returned error");
+  CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, record, 128, out_gpu, idx_gpu,
+                        &ms) == GB_OK,
+        "gb_metal_rao_wu failed");
   CHECK(memcmp(idx_cpu, idx_gpu, (size_t)(record * draws) * sizeof(uint32_t)) == 0,
         "Metal GPU drawn indices differ from C CPU");
 
@@ -537,6 +653,11 @@ static int test_metal_rao_wu_parity(void) {
     if (d > max_diff) max_diff = d;
   }
   CHECK(max_diff <= 1e-5 * max_ref, "Metal GPU float32 deviations mismatch C CPU float64");
+
+  /* Verify invalid Metal threads_per_group (non-multiple of SIMD width) is rejected cleanly. */
+  CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, 0, 17, out_gpu, NULL, &ms) ==
+            GB_ERR_INVALID_ARG,
+        "Metal accepted invalid threads_per_group");
 
   free(idx_gpu);
   free(idx_cpu);
@@ -560,6 +681,7 @@ int main(void) {
   RUN_TEST(test_iid_moments_scalar_vs_simd);
   RUN_TEST(test_implicit_gemm_properties);
   RUN_TEST(test_kidney_stats_and_bca);
+  RUN_TEST(test_edge_cases);
   RUN_TEST(test_metal_rao_wu_parity);
 
   printf("Summary: %d passed, %d skipped, %d failed\n", g_passed, g_skipped, g_failed);

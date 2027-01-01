@@ -5,6 +5,13 @@
 #include <metal_stdlib>
 using namespace metal;
 
+constant uint CFG_H = 0;
+constant uint CFG_START = 1;
+constant uint CFG_K0 = 2;
+constant uint CFG_K1 = 3;
+constant uint CFG_DRAWS = 4;
+constant uint CFG_RECORD = 5;
+
 /* Philox4x32-10 (Salmon et al., 2011). */
 inline uint4 philox(uint4 c, uint2 k) {
   for (int round = 0; round < 10; ++round) {
@@ -18,6 +25,7 @@ inline uint4 philox(uint4 c, uint2 k) {
 
 /*
  * One threadgroup per replicate. cfg holds [H, start, k0, k1, n - H, record, B].
+ * Host validates num_groups <= min(32, threadExecutionWidth).
  */
 kernel void rao_wu_philox(device const float* y      [[buffer(0)]],
                           device const uint*  offset [[buffer(1)]],
@@ -25,30 +33,33 @@ kernel void rao_wu_philox(device const float* y      [[buffer(0)]],
                           device const uint*  cfg    [[buffer(3)]],
                           device float*       out    [[buffer(4)]],
                           device uint*        index  [[buffer(5)]],
-                          uint b     [[threadgroup_position_in_grid]],
-                          uint t     [[thread_position_in_threadgroup]],
-                          uint T     [[threads_per_threadgroup]],
-                          uint lane  [[thread_index_in_simdgroup]],
-                          uint group [[simdgroup_index_in_threadgroup]]) {
-  uint H = cfg[0], replicate = cfg[1] + b, draws = cfg[4];
-  bool record = b < cfg[5];
-  uint2 key = uint2(cfg[2], cfg[3]);
+                          uint b          [[threadgroup_position_in_grid]],
+                          uint t          [[thread_position_in_threadgroup]],
+                          uint T          [[threads_per_threadgroup]],
+                          uint lane       [[thread_index_in_simdgroup]],
+                          uint group      [[simdgroup_index_in_threadgroup]],
+                          uint num_groups [[simdgroups_per_threadgroup]]) {
+  uint H = cfg[CFG_H], replicate = cfg[CFG_START] + b, draws = cfg[CFG_DRAWS];
+  bool record = b < cfg[CFG_RECORD];
+  uint2 key = uint2(cfg[CFG_K0], cfg[CFG_K1]);
   float acc = 0.0f;
   for (uint h = 0; h < H; ++h) {
     uint first = offset[h], n_h = offset[h + 1] - first;
     if (n_h < 2) continue;
     uint m = n_h - 1, threshold = (0u - n_h) % n_h; /* (2^32 - n_h) mod n_h */
     float part = 0.0f;
-    for (uint q = t; 4 * q < m; q += T) {
+    for (uint q = t; 4ul * ulong(q) < ulong(m); q += T) {
       uint4 words = philox(uint4(q, replicate, h, 0u), key);
-      for (uint e = 0; e < 4 && 4 * q + e < m; ++e) {
+      for (uint e = 0; e < 4 && 4ul * ulong(q) + ulong(e) < ulong(m); ++e) {
         ulong product = ulong(words[e]) * n_h;
         for (uint r = 1; uint(product) < threshold; ++r) {
           product = ulong(philox(uint4(q, replicate, h, r), key)[e]) * n_h;
         }
         uint i = uint(product >> 32);
         part += y[first + i];
-        if (record) index[b * draws + first - h + 4 * q + e] = i;
+        if (record) {
+          index[ulong(b) * ulong(draws) + ulong(first - h) + 4ul * ulong(q) + ulong(e)] = i;
+        }
       }
     }
     acc += scale[h] * part;
@@ -58,7 +69,7 @@ kernel void rao_wu_philox(device const float* y      [[buffer(0)]],
   if (lane == 0) partial[group] = acc;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (group == 0) {
-    acc = simd_sum(lane < (T + 31) / 32 ? partial[lane] : 0.0f);
+    acc = simd_sum(lane < num_groups ? partial[lane] : 0.0f);
     if (lane == 0) out[b] = acc;
   }
 }

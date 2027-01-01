@@ -19,6 +19,8 @@ from ._lib import (
     GB_ACCUM_FP64,
     GB_WEIGHT_POISSON,
     GB_WEIGHT_RADEMACHER,
+    GBGemmOpts,
+    check_status,
     load_lib,
 )
 
@@ -37,9 +39,22 @@ _SCHEME_ID = {"poisson": GB_WEIGHT_POISSON, "rademacher": GB_WEIGHT_RADEMACHER}
 _ACCUM_ID = {"fp64": GB_ACCUM_FP64, "fp32": GB_ACCUM_FP32, "compensated": GB_ACCUM_COMPENSATED}
 
 
-def _seed_to_key(seed: int) -> tuple[int, int]:
+def _split_seed(seed: int) -> tuple[int, int]:
     s = int(seed) & 0xFFFFFFFFFFFFFFFF
     return (s & 0xFFFFFFFF, (s >> 32) & 0xFFFFFFFF)
+
+
+def _validate_common(scheme: str, bits: int, rounds: int, row0: int, B: int) -> None:
+    if scheme not in _SCHEME_ID:
+        raise ValueError(f"unknown weight scheme: {scheme!r} (expected 'poisson' or 'rademacher')")
+    if scheme == "poisson" and bits not in (16, 32):
+        raise ValueError(f"bits must be 16 or 32 for Poisson weights, got {bits!r}")
+    if rounds < 1:
+        raise ValueError(f"rounds must be >= 1, got {rounds}")
+    if row0 < 0:
+        raise ValueError(f"row0 must be >= 0, got {row0}")
+    if B <= 0:
+        raise ValueError(f"B must be >= 1, got {B}")
 
 
 def weights_cpu(
@@ -54,16 +69,27 @@ def weights_cpu(
     threads: int = 0,
 ) -> np.ndarray:
     """Materialize B x n on-chip weights via C11/OpenMP (bit-identical to Triton GPU)."""
-    if scheme not in _SCHEME_ID:
-        raise ValueError(f"unknown weight scheme: {scheme!r}")
-    if scheme == "poisson" and bits not in (16, 32):
-        raise ValueError(f"bits must be 16 or 32, got {bits!r}")
-    out = np.empty((B, n), dtype=np.int32)
-    load_lib().gb_weights_cpu(
-        int(n), int(B), int(seed) & 0xFFFFFFFFFFFFFFFF,
-        _SCHEME_ID[scheme], int(bits), int(rounds), int(row0), int(threads),
-        out.ctypes.data,
+    _validate_common(scheme, bits, rounds, row0, B)
+    if n <= 0:
+        raise ValueError(f"n must be >= 1, got {n}")
+    if threads < 0:
+        raise ValueError(f"threads must be >= 0, got {threads}")
+
+    opts = GBGemmOpts(
+        scheme=_SCHEME_ID[scheme],
+        accum=GB_ACCUM_FP64,
+        bits=int(bits),
+        rounds=int(rounds),
+        row0=int(row0),
+        block_n=64,
+        threads=int(threads),
+        simulate_fp16_split=0,
     )
+    out = np.empty((B, n), dtype=np.int32)
+    rc = load_lib().gb_weights_cpu(
+        int(n), int(B), int(seed) & 0xFFFFFFFFFFFFFFFF, ctypes.byref(opts), out.ctypes.data
+    )
+    check_status(rc, "gb_weights_cpu")
     return out.astype(np.int8) if scheme == "rademacher" else out
 
 
@@ -82,37 +108,61 @@ def bootstrap_sums_cpu(
     threads: int = 0,
 ) -> np.ndarray:
     """Compute matrix-free T = W Phi via C11/OpenMP (never allocates B x n W)."""
-    if scheme not in _SCHEME_ID:
-        raise ValueError(f"unknown weight scheme: {scheme!r}")
+    _validate_common(scheme, bits, rounds, row0, B)
     if accumulate not in _ACCUM_ID:
         raise ValueError(f"unknown accumulate mode: {accumulate!r}")
+    if block_n <= 0:
+        raise ValueError(f"block_n must be >= 1, got {block_n}")
+    if threads < 0:
+        raise ValueError(f"threads must be >= 0, got {threads}")
+
     P = np.ascontiguousarray(Phi, dtype=np.float64)
+    if P.ndim not in (1, 2):
+        raise ValueError(f"Phi must be 1D or 2D, got ndim={P.ndim}")
     squeeze = P.ndim == 1
     if squeeze:
         P = P[:, None]
     n, k = P.shape
-    out = np.empty((B, k), dtype=np.float64)
-    load_lib().gb_implicit_gemm_cpu(
-        P.ctypes.data, int(n), int(k), int(B), int(seed) & 0xFFFFFFFFFFFFFFFF,
-        _SCHEME_ID[scheme], int(bits), int(rounds), int(row0),
-        _ACCUM_ID[accumulate], int(block_n), int(bool(simulate_fp16_split)),
-        int(threads), out.ctypes.data,
+    if n <= 0 or k <= 0:
+        raise ValueError(f"Phi must be non-empty, got shape {P.shape}")
+
+    opts = GBGemmOpts(
+        scheme=_SCHEME_ID[scheme],
+        accum=_ACCUM_ID[accumulate],
+        bits=int(bits),
+        rounds=int(rounds),
+        row0=int(row0),
+        block_n=int(block_n),
+        threads=int(threads),
+        simulate_fp16_split=int(bool(simulate_fp16_split)),
     )
+    out = np.empty((B, k), dtype=np.float64)
+    rc = load_lib().gb_implicit_gemm_cpu(
+        P.ctypes.data, int(n), int(k), int(B),
+        int(seed) & 0xFFFFFFFFFFFFFFFF, ctypes.byref(opts), out.ctypes.data,
+    )
+    check_status(rc, "gb_implicit_gemm_cpu")
     return out[:, 0] if squeeze else out
 
 
 # ---------------------------------------------------------------------------
-# Triton fused GPU Tensor Core kernel (active when torch + triton are installed)
+# Triton fused GPU Tensor Core kernel (torch and triton imported separately)
 # ---------------------------------------------------------------------------
 
 try:
     import torch
+
+    _HAS_TORCH = True
+except ImportError:  # pragma: no cover
+    torch = None  # type: ignore[assignment]
+    _HAS_TORCH = False
+
+try:
     import triton
     import triton.language as tl
 
-    _HAS_TRITON = True
+    _HAS_TRITON = _HAS_TORCH
 except ImportError:  # pragma: no cover
-    torch = None  # type: ignore[assignment]
     triton = None  # type: ignore[assignment]
     tl = None  # type: ignore[assignment]
     _HAS_TRITON = False
@@ -164,8 +214,9 @@ if _HAS_TRITON:  # pragma: no cover
     ):
         cols = n0 + tl.arange(0, BN)
         if SCHEME == 1:
+            tl.static_assert(BN == 64 or BN == 128, "Rademacher weight tiles require BN in {64, 128}")
             q_val = tl.full((BB,), n0 // 128, dtype=tl.uint32)
-            r0, r1, r2, r3 = _philox4x32(q_val, rows.to(tl.uint32), k0, k1, ROUNDS)
+            r0, r1, r2, r3 = _philox4x32(q_val, rows, k0, k1, ROUNDS)
             c_loc = tl.arange(0, BN)
             bit_idx = (c_loc & 31).to(tl.uint32)
             w_idx = c_loc // 32
@@ -182,7 +233,7 @@ if _HAS_TRITON:  # pragma: no cover
             w = (2 * ((word >> bit_idx[None, :]) & 1).to(tl.int32) - 1).to(tl.float16)
         elif BITS == 32:
             q = (n0 // 4 + tl.arange(0, BN // 4)).to(tl.uint32)
-            r0, r1, r2, r3 = _philox4x32(q[None, :], rows[:, None].to(tl.uint32), k0, k1, ROUNDS)
+            r0, r1, r2, r3 = _philox4x32(q[None, :], rows[:, None], k0, k1, ROUNDS)
             w = tl.reshape(
                 tl.join(tl.join(_poisson31(r0), _poisson31(r2)),
                         tl.join(_poisson31(r1), _poisson31(r3))),
@@ -190,7 +241,7 @@ if _HAS_TRITON:  # pragma: no cover
             ).to(tl.float16)
         else:
             q = (n0 // 8 + tl.arange(0, BN // 8)).to(tl.uint32)
-            r0, r1, r2, r3 = _philox4x32(q[None, :], rows[:, None].to(tl.uint32), k0, k1, ROUNDS)
+            r0, r1, r2, r3 = _philox4x32(q[None, :], rows[:, None], k0, k1, ROUNDS)
             low = tl.join(tl.join(_half16(r0, 0), _half16(r2, 0)),
                           tl.join(_half16(r1, 0), _half16(r3, 0)))
             high = tl.join(tl.join(_half16(r0, 16), _half16(r2, 16)),
@@ -210,17 +261,18 @@ if _HAS_TRITON:  # pragma: no cover
         K: tl.constexpr, KB: tl.constexpr, SCHEME: tl.constexpr, BITS: tl.constexpr,
         ROUNDS: tl.constexpr, COMPENSATED: tl.constexpr, BB: tl.constexpr, BN: tl.constexpr,
     ):
-        local_rows = tl.program_id(0) * BB + tl.arange(0, BB)
-        rows = row0 + local_rows
-        kk = tl.program_id(1) * KB + tl.arange(0, KB)
+        local_rows = tl.program_id(0).to(tl.int64) * BB + tl.arange(0, BB).to(tl.int64)
+        rows = (row0.to(tl.uint32) + local_rows.to(tl.uint32))
+        kk = tl.program_id(1).to(tl.int64) * KB + tl.arange(0, KB).to(tl.int64)
         acc = tl.zeros((BB, KB), dtype=tl.float32)
         comp = tl.zeros((BB, KB), dtype=tl.float32)
         for n0 in range(0, n, BN):
-            cols = n0 + tl.arange(0, BN)
+            cols = n0 + tl.arange(0, BN).to(tl.int64)
             w = _weight_tile(k0, k1, rows, n0, n, BB, BN, SCHEME, BITS, ROUNDS)
             mask = cols[:, None] < n
-            ph = tl.load(hi + cols[:, None] * K + kk[None, :], mask=mask, other=0.0)
-            pl = tl.load(lo + cols[:, None] * K + kk[None, :], mask=mask, other=0.0)
+            offs = cols[:, None] * K + kk[None, :]
+            ph = tl.load(hi + offs, mask=mask, other=0.0)
+            pl = tl.load(lo + offs, mask=mask, other=0.0)
             if COMPENSATED:
                 delta = tl.dot(w, ph) + tl.dot(w, pl)
                 t = acc + delta
@@ -238,12 +290,12 @@ if _HAS_TRITON:  # pragma: no cover
         K: tl.constexpr, KB: tl.constexpr, SCHEME: tl.constexpr, BITS: tl.constexpr,
         ROUNDS: tl.constexpr, BB: tl.constexpr, BN: tl.constexpr,
     ):
-        local_rows = tl.program_id(0) * BB + tl.arange(0, BB)
-        rows = row0 + local_rows
-        kk = tl.program_id(1) * KB + tl.arange(0, KB)
+        local_rows = tl.program_id(0).to(tl.int64) * BB + tl.arange(0, BB).to(tl.int64)
+        rows = (row0.to(tl.uint32) + local_rows.to(tl.uint32))
+        kk = tl.program_id(1).to(tl.int64) * KB + tl.arange(0, KB).to(tl.int64)
         acc = tl.zeros((BB, KB), dtype=tl.float64)
         for n0 in range(0, n, BN):
-            cols = n0 + tl.arange(0, BN)
+            cols = n0 + tl.arange(0, BN).to(tl.int64)
             w = _weight_tile(k0, k1, rows, n0, n, BB, BN, SCHEME, BITS, ROUNDS).to(tl.float64)
             p = tl.load(phi_ptr + cols[:, None] * K + kk[None, :], mask=cols[:, None] < n, other=0.0)
             acc = tl.dot(w, p, acc)
@@ -255,11 +307,11 @@ if _HAS_TRITON:  # pragma: no cover
         SCHEME: tl.constexpr, BITS: tl.constexpr, ROUNDS: tl.constexpr,
         BB: tl.constexpr, BN: tl.constexpr,
     ):
-        local_rows = tl.program_id(0) * BB + tl.arange(0, BB)
-        rows = row0 + local_rows
+        local_rows = tl.program_id(0).to(tl.int64) * BB + tl.arange(0, BB).to(tl.int64)
+        rows = (row0.to(tl.uint32) + local_rows.to(tl.uint32))
         n0 = tl.program_id(1) * BN
         w = _weight_tile(k0, k1, rows, n0, n, BB, BN, SCHEME, BITS, ROUNDS)
-        cols = n0 + tl.arange(0, BN)
+        cols = n0 + tl.arange(0, BN).to(tl.int64)
         tl.store(W + local_rows[:, None] * n + cols[None, :], w,
                  mask=(local_rows[:, None] < B) & (cols[None, :] < n))
 
@@ -273,37 +325,60 @@ def bootstrap_sums(
     bits: Literal[16, 32] = 16,
     rounds: int = 10,
     row0: int = 0,
-    accumulate: Literal["fp32", "compensated", "fp64"] = "compensated",
+    accumulate: Literal["auto", "fp32", "compensated", "fp64"] = "auto",
+    threads: int = 0,
     backend: Literal["auto", "triton", "cpu"] = "auto",
-):
-    """Compute matrix-free T = W Phi via Triton (CUDA) or C11/OpenMP (CPU)."""
-    use_triton = backend == "triton" or (
-        backend == "auto" and _HAS_TRITON and isinstance(Phi, torch.Tensor) and Phi.is_cuda
-    )
+) -> Any:
+    """Compute matrix-free T = W Phi via Triton (CUDA) or C11/OpenMP (CPU).
+
+    ``accumulate="auto"`` selects exact ``"fp64"`` on CPU and Neumaier ``"compensated"``
+    on Triton/CUDA.
+    """
+    if backend not in ("auto", "triton", "cpu"):
+        raise ValueError(f"unknown backend: {backend!r} (expected 'auto', 'triton', or 'cpu')")
+    if accumulate != "auto" and accumulate not in _ACCUM_ID:
+        raise ValueError(f"unknown accumulate mode: {accumulate!r}")
+    _validate_common(scheme, bits, rounds, row0, B)
+
+    is_cuda_tensor = _HAS_TORCH and isinstance(Phi, torch.Tensor) and Phi.is_cuda
+    use_triton = (backend == "triton") or (backend == "auto" and _HAS_TRITON and is_cuda_tensor)
+
     if not use_triton:
-        if backend == "triton":
-            raise RuntimeError("Triton backend requires torch with CUDA and triton installed.")
-        arr = Phi.detach().cpu().numpy() if (_HAS_TRITON and isinstance(Phi, torch.Tensor)) else Phi
+        eff_accum = "fp64" if accumulate == "auto" else accumulate
+        arr = Phi.detach().cpu().numpy() if (_HAS_TORCH and isinstance(Phi, torch.Tensor)) else Phi
         return bootstrap_sums_cpu(
-            arr, B, seed, scheme=scheme, bits=bits, rounds=rounds, row0=row0, accumulate=accumulate
+            arr, B, seed, scheme=scheme, bits=bits, rounds=rounds, row0=row0,
+            accumulate=eff_accum, threads=threads,
         )
 
-    k0, k1 = _seed_to_key(seed)
+    if not (_HAS_TRITON and torch.cuda.is_available()):
+        raise RuntimeError("Triton backend requires torch with CUDA and triton installed.")
+
+    tensor = Phi if isinstance(Phi, torch.Tensor) else torch.as_tensor(Phi, device="cuda")
+    if not tensor.is_cuda:
+        tensor = tensor.to(device="cuda")
+    if tensor.ndim not in (1, 2):
+        raise ValueError(f"Phi must be 1D or 2D, got ndim={tensor.ndim}")
+
+    eff_accum = "compensated" if accumulate == "auto" else accumulate
+    k0, k1 = _split_seed(seed)
     scheme_id = _SCHEME_ID[scheme]
-    squeeze = Phi.ndim == 1
-    P64 = Phi.to(torch.float64)
+    squeeze = tensor.ndim == 1
+    P64 = tensor.to(torch.float64)
     if squeeze:
         P64 = P64[:, None]
-    k_orig = P64.shape[1]
+    n_rows, k_orig = P64.shape
+    if n_rows <= 0 or k_orig <= 0:
+        raise ValueError(f"Phi must be non-empty, got shape {tuple(P64.shape)}")
     K = max(16, triton.next_power_of_2(k_orig))
 
-    if accumulate == "fp64":
-        P_pad = torch.zeros((P64.shape[0], K), device=Phi.device, dtype=torch.float64)
+    if eff_accum == "fp64":
+        P_pad = torch.zeros((n_rows, K), device=tensor.device, dtype=torch.float64)
         P_pad[:, :k_orig] = P64
         KB = min(K, 64)
-        out = torch.empty((B, K), device=Phi.device, dtype=torch.float64)
+        out = torch.empty((B, K), device=tensor.device, dtype=torch.float64)
         _product_fp64[(triton.cdiv(B, 64), K // KB)](
-            P_pad, out, P64.shape[0], B, row0, k0, k1,
+            P_pad, out, n_rows, B, int(row0), k0, k1,
             K=K, KB=KB, SCHEME=scheme_id, BITS=bits, ROUNDS=rounds, BB=64, BN=64,
         )
         res = out[:, :k_orig]
@@ -311,15 +386,15 @@ def bootstrap_sums(
 
     col_scale = P64.abs().amax(dim=0)
     col_scale = torch.where(col_scale > 0.0, col_scale, torch.ones_like(col_scale))
-    P_norm = torch.zeros((P64.shape[0], K), device=Phi.device, dtype=torch.float64)
+    P_norm = torch.zeros((n_rows, K), device=tensor.device, dtype=torch.float64)
     P_norm[:, :k_orig] = P64 / col_scale[None, :]
     hi = P_norm.half()
     lo = (P_norm - hi.to(torch.float64)).half()
     KB = min(K, 256)
-    comp = accumulate == "compensated"
-    out = torch.empty((B, K), device=Phi.device, dtype=torch.float64 if comp else torch.float32)
+    comp = eff_accum == "compensated"
+    out = torch.empty((B, K), device=tensor.device, dtype=torch.float64 if comp else torch.float32)
     _product_fp16_split[lambda meta: (triton.cdiv(B, meta["BB"]), K // KB)](
-        hi, lo, out, hi.shape[0], B, row0, k0, k1,
+        hi, lo, out, n_rows, B, int(row0), k0, k1,
         K=K, KB=KB, SCHEME=scheme_id, BITS=bits, ROUNDS=rounds, COMPENSATED=int(comp),
     )
     res = out[:, :k_orig].to(torch.float64) * col_scale[None, :]
@@ -335,17 +410,29 @@ def weights(
     bits: Literal[16, 32] = 16,
     rounds: int = 10,
     row0: int = 0,
+    threads: int = 0,
     backend: Literal["auto", "triton", "cpu"] = "auto",
-):
+) -> Any:
     """Materialize B x n weights via Triton (CUDA) or C11/OpenMP (CPU)."""
-    use_triton = backend == "triton" or (
+    if backend not in ("auto", "triton", "cpu"):
+        raise ValueError(f"unknown backend: {backend!r} (expected 'auto', 'triton', or 'cpu')")
+    _validate_common(scheme, bits, rounds, row0, B)
+    if n <= 0:
+        raise ValueError(f"n must be >= 1, got {n}")
+
+    use_triton = (backend == "triton") or (
         backend == "auto" and _HAS_TRITON and torch.cuda.is_available()
     )
     if not use_triton:
-        return weights_cpu(n, B, seed, scheme=scheme, bits=bits, rounds=rounds, row0=row0)
-    k0, k1 = _seed_to_key(seed)
-    W = torch.zeros((B, n), device="cuda", dtype=torch.float16)
+        return weights_cpu(
+            n, B, seed, scheme=scheme, bits=bits, rounds=rounds, row0=row0, threads=threads
+        )
+    if not (_HAS_TRITON and torch.cuda.is_available()):
+        raise RuntimeError("Triton backend requires torch with CUDA and triton installed.")
+
+    k0, k1 = _split_seed(seed)
+    W = torch.empty((B, n), device="cuda", dtype=torch.float16)
     _write_weights[(triton.cdiv(B, 64), triton.cdiv(n, 64))](
-        W, n, B, row0, k0, k1, SCHEME=_SCHEME_ID[scheme], BITS=bits, ROUNDS=rounds, BB=64, BN=64
+        W, n, B, int(row0), k0, k1, SCHEME=_SCHEME_ID[scheme], BITS=bits, ROUNDS=rounds, BB=64, BN=64
     )
     return W

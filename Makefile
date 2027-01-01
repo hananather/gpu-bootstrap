@@ -5,6 +5,7 @@
 #   make test         # Build and run native C (+ Metal on macOS) test suite
 #   make bench        # Build and run native C (+ Metal on macOS) benchmark CLI
 #   make USE_CUDA=1   # Also compile native CUDA kernels and CUDA test/bench via nvcc
+#   make PORTABLE=1   # Build without -march=native
 #   make clean        # Remove build artifacts
 
 CC        ?= cc
@@ -13,7 +14,7 @@ UNAME_S   := $(shell uname -s)
 BUILD_DIR := build
 
 CFLAGS_COMMON := -std=c11 -O3 -Wall -Wextra -Werror -fPIC -Iinclude
-ifndef PORTABLE
+ifneq ($(PORTABLE),1)
   CFLAGS_COMMON += -march=native
 endif
 
@@ -21,7 +22,8 @@ endif
 HAS_OPENMP := $(shell printf 'int omp_get_max_threads(void);\nint main(void){return omp_get_max_threads();}\n' | $(CC) -x c -fopenmp - -o /dev/null 2>/dev/null && echo 1 || echo 0)
 ifeq ($(HAS_OPENMP),1)
   CFLAGS_COMMON += -fopenmp
-  LDFLAGS_EXTRA += -fopenmp
+  CC_LDFLAGS    += -fopenmp
+  NVCC_LDFLAGS  += -Xcompiler -fopenmp
 endif
 
 CPU_SRCS := src/cpu/rao_wu.c src/cpu/iid.c src/cpu/implicit_gemm.c src/cpu/stats.c src/cpu/runtime.c
@@ -38,7 +40,7 @@ ifeq ($(UNAME_S),Darwin)
   LIBS        += -framework Metal -framework Foundation
 else
   SHLIB       := $(BUILD_DIR)/libgpubootstrap.so
-  SHLIB_FLAGS := -shared
+  SHLIB_FLAGS := -shared -Wl,-soname,libgpubootstrap.so
 endif
 
 STLIB := $(BUILD_DIR)/libgpubootstrap.a
@@ -51,8 +53,10 @@ ifeq ($(USE_CUDA),1)
   LIB_OBJS      += $(CUDA_OBJS)
   LIBS          += -lcudart -lstdc++
   LINK_CC       := $(NVCC)
+  LINK_LDFLAGS  := $(NVCC_LDFLAGS)
 else
   LINK_CC       := $(CC)
+  LINK_LDFLAGS  := $(CC_LDFLAGS)
 endif
 
 .PHONY: all lib test bench clean
@@ -69,9 +73,7 @@ $(BUILD_DIR)/cpu_%.o: src/cpu/%.c include/gpu_bootstrap.h include/philox_cpu.h |
 
 ifeq ($(UNAME_S),Darwin)
 $(METAL_OBJ): src/metal/metal_host.m include/gpu_bootstrap.h | $(BUILD_DIR)
-	$(CC) -O3 -Wall -Wextra -Werror -fPIC -fobjc-arc -Iinclude \
-	  -DGPU_BOOTSTRAP_METAL_SHADER_PATH=\"$(CURDIR)/src/metal/rao_wu.metal\" \
-	  -c $< -o $@
+	$(CC) -O3 -Wall -Wextra -Werror -fPIC -fobjc-arc -Iinclude -c $< -o $@
 endif
 
 ifeq ($(USE_CUDA),1)
@@ -81,26 +83,32 @@ endif
 
 $(SHLIB): $(LIB_OBJS)
 ifeq ($(USE_CUDA),1)
-	$(NVCC) -shared -o $@ $(LIB_OBJS) $(LDFLAGS_EXTRA) $(LIBS)
+	$(NVCC) -shared -o $@ $(LIB_OBJS) $(NVCC_LDFLAGS) $(LIBS)
 else
-	$(CC) $(SHLIB_FLAGS) -o $@ $(LIB_OBJS) $(LDFLAGS_EXTRA) $(LIBS)
+	$(CC) $(SHLIB_FLAGS) -o $@ $(LIB_OBJS) $(CC_LDFLAGS) $(LIBS)
 endif
 
 $(STLIB): $(LIB_OBJS)
 	ar rcs $@ $(LIB_OBJS)
 
-$(BUILD_DIR)/test_core: tests/test_core.c $(STLIB) include/gpu_bootstrap.h
-	$(CC) $(CFLAGS_COMMON) $< $(STLIB) -o $@ $(LDFLAGS_EXTRA) $(LIBS)
+$(BUILD_DIR)/test_core.o: tests/test_core.c include/gpu_bootstrap.h include/philox_cpu.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS_COMMON) -c $< -o $@
 
-$(BUILD_DIR)/bench_cpu: bench/bench_main.c $(STLIB) include/gpu_bootstrap.h
-	$(CC) $(CFLAGS_COMMON) $< $(STLIB) -o $@ $(LDFLAGS_EXTRA) $(LIBS)
+$(BUILD_DIR)/test_core: $(BUILD_DIR)/test_core.o $(STLIB)
+	$(LINK_CC) $(BUILD_DIR)/test_core.o $(STLIB) -o $@ $(LINK_LDFLAGS) $(LIBS)
+
+$(BUILD_DIR)/bench_cpu.o: benchmarks/native/bench_main.c include/gpu_bootstrap.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS_COMMON) -c $< -o $@
+
+$(BUILD_DIR)/bench_cpu: $(BUILD_DIR)/bench_cpu.o $(STLIB)
+	$(LINK_CC) $(BUILD_DIR)/bench_cpu.o $(STLIB) -o $@ $(LINK_LDFLAGS) $(LIBS)
 
 ifeq ($(USE_CUDA),1)
 $(BUILD_DIR)/test_cuda: tests/test_cuda.cu $(STLIB) include/gpu_bootstrap.h
-	$(NVCC) $(NVCCFLAGS) $< $(STLIB) -o $@ $(LDFLAGS_EXTRA) $(LIBS)
+	$(NVCC) $(NVCCFLAGS) $< $(STLIB) -o $@ $(NVCC_LDFLAGS) $(LIBS)
 
-$(BUILD_DIR)/bench_cuda: bench/bench_cuda.cu $(STLIB) include/gpu_bootstrap.h
-	$(NVCC) $(NVCCFLAGS) $< $(STLIB) -o $@ $(LDFLAGS_EXTRA) $(LIBS)
+$(BUILD_DIR)/bench_cuda: benchmarks/native/bench_cuda.cu $(STLIB) include/gpu_bootstrap.h
+	$(NVCC) $(NVCCFLAGS) $< $(STLIB) -o $@ $(NVCC_LDFLAGS) $(LIBS)
 endif
 
 test: $(BUILD_DIR)/test_core $(if $(filter 1,$(USE_CUDA)),$(BUILD_DIR)/test_cuda)

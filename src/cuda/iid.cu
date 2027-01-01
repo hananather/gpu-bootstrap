@@ -2,6 +2,8 @@
  * CUDA kernels and native C host API for i.i.d. multinomial (plain/unrolled,
  * global/shared) and Poisson(1) bootstrap moments over R datasets of n observations
  * with C = 1 or 2 columns.
+ *
+ * Note: For C == 2, device array F must be 8-byte aligned (guaranteed by cudaMalloc).
  */
 
 #include "philox_cuda.cuh"
@@ -54,8 +56,8 @@ __device__ __forceinline__ void multinomial(const float* F, unsigned n, unsigned
   extern __shared__ float staged[];
   unsigned r = blockIdx.y, lane = threadIdx.x % 32;
   unsigned b = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-  const float* f = F + (size_t)r * n * C;
-  if (SHARED) {
+  const float* f = F + (size_t)r * (size_t)n * (size_t)C;
+  if constexpr (SHARED) {
     for (unsigned k = threadIdx.x; k < C * n; k += blockDim.x) staged[k] = f[k];
     __syncthreads();
     f = staged;
@@ -64,15 +66,15 @@ __device__ __forceinline__ void multinomial(const float* F, unsigned n, unsigned
   uint2 key = make_uint2(k0, k1);
   unsigned replicate = start + b, threshold = (0u - n) % n;
   bool kept = RECORD && b < record;
-  unsigned* draws = index + ((size_t)r * record + b) * n;
+  unsigned* draws = kept ? (index + ((size_t)r * (size_t)record + (size_t)b) * (size_t)n) : nullptr;
   float s[K] = {};
-  if (!UNROLLED) {
-    for (unsigned q = lane; 4 * q < n; q += 32) {
+  if constexpr (!UNROLLED) {
+    for (unsigned q = lane; 4ull * q < (unsigned long long)n; q += 32) {
       uint4 w = philox(make_uint4(q, replicate, r, 0u), key);
-      for (unsigned e = 0; e < 4 && 4 * q + e < n; ++e) {
+      for (unsigned e = 0; e < 4 && 4ull * q + e < (unsigned long long)n; ++e) {
         unsigned i = lemire(philox_word(w, e), q, e, replicate, r, n, threshold, key);
         add_terms<C>(s, f, i);
-        if (kept) draws[4 * q + e] = i;
+        if (kept) draws[(size_t)4 * q + e] = i;
       }
     }
   } else {
@@ -90,22 +92,22 @@ __device__ __forceinline__ void multinomial(const float* F, unsigned n, unsigned
       for (unsigned e = 0; e < 4; ++e) add_terms<C>(s, f, i[e]);
       if (kept) {
 #pragma unroll
-        for (unsigned e = 0; e < 4; ++e) draws[4 * q + e] = i[e];
+        for (unsigned e = 0; e < 4; ++e) draws[(size_t)4 * q + e] = i[e];
       }
     }
-    if (lane == nblocks % 32 && 4 * nblocks < n) {
+    if (lane == nblocks % 32 && 4ull * nblocks < (unsigned long long)n) {
       uint4 w = philox(make_uint4(nblocks, replicate, r, 0u), key);
-      for (unsigned e = 0; 4 * nblocks + e < n; ++e) {
+      for (unsigned e = 0; 4ull * nblocks + e < (unsigned long long)n; ++e) {
         unsigned i = lemire(philox_word(w, e), nblocks, e, replicate, r, n, threshold, key);
         add_terms<C>(s, f, i);
-        if (kept) draws[4 * nblocks + e] = i;
+        if (kept) draws[(size_t)4 * nblocks + e] = i;
       }
     }
   }
 #pragma unroll
   for (int c = 0; c < K; ++c) {
     float v = warp_sum(s[c]);
-    if (lane == 0) out[((size_t)r * B + b) * K + c] = v;
+    if (lane == 0) out[((size_t)r * (size_t)B + (size_t)b) * (size_t)K + (size_t)c] = v;
   }
 }
 
@@ -135,8 +137,8 @@ __device__ __forceinline__ void poisson(const float* F, unsigned n, unsigned B, 
   constexpr int K = C == 2 ? 6 : 2;
   unsigned r = blockIdx.y, lane = threadIdx.x % 32;
   unsigned g = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-  if (4 * g >= B) return;
-  const float* f = F + (size_t)r * n * C;
+  if (4ull * g >= (unsigned long long)B) return;
+  const float* f = F + (size_t)r * (size_t)n * (size_t)C;
   uint2 key = make_uint2(k0, k1);
   float s[4][K] = {};
   for (unsigned i = lane; i < n; i += 32) {
@@ -162,10 +164,13 @@ __device__ __forceinline__ void poisson(const float* F, unsigned n, unsigned B, 
   }
 #pragma unroll
   for (int e = 0; e < 4; ++e) {
+    size_t rep = (size_t)4 * g + (size_t)e;
 #pragma unroll
     for (int c = 0; c < K; ++c) {
       float v = warp_sum(s[e][c]);
-      if (lane == 0 && 4 * g + e < B) out[((size_t)r * B + 4 * g + e) * K + c] = v;
+      if (lane == 0 && rep < (size_t)B) {
+        out[((size_t)r * (size_t)B + rep) * (size_t)K + (size_t)c] = v;
+      }
     }
   }
 }
@@ -202,88 +207,118 @@ POISSON_KERNEL(1, mean_poisson)
 
 #include <cuda_runtime.h>
 
-extern "C" int gb_cuda_iid_moments(const float* F, uint32_t R, uint32_t n, uint32_t C,
-                                   uint32_t B, uint32_t start, uint32_t k0, uint32_t k1,
-                                   uint32_t record, int variant, uint32_t block_size,
-                                   float* out, uint32_t* index, double* kernel_ms) {
-  if (!F || !out || R == 0 || n == 0 || B == 0 || (C != 1 && C != 2)) return GB_ERR_INVALID_ARG;
+#define CUDA_TRY(expr, err_status)                                                         \
+  do {                                                                                     \
+    if ((expr) != cudaSuccess) {                                                           \
+      status = (err_status);                                                               \
+      goto cleanup;                                                                        \
+    }                                                                                      \
+  } while (0)
+
+typedef void (*iid_kernel_fn)(const float*, unsigned, unsigned, unsigned, unsigned, unsigned,
+                              unsigned, float*, unsigned*);
+
+static iid_kernel_fn select_iid_kernel(uint32_t C, gb_cuda_iid_variant_t variant, bool rec) {
+  static const iid_kernel_fn table[2][4][2] = {
+      {
+          {iid_mean_plain_global, iid_mean_plain_global_record},
+          {iid_mean_plain_shared, iid_mean_plain_shared_record},
+          {iid_mean_unrolled_global, iid_mean_unrolled_global_record},
+          {iid_mean_unrolled_shared, iid_mean_unrolled_shared_record},
+      },
+      {
+          {iid_pairs_plain_global, iid_pairs_plain_global_record},
+          {iid_pairs_plain_shared, iid_pairs_plain_shared_record},
+          {iid_pairs_unrolled_global, iid_pairs_unrolled_global_record},
+          {iid_pairs_unrolled_shared, iid_pairs_unrolled_shared_record},
+      },
+  };
+  return table[C == 2 ? 1 : 0][(int)variant][rec ? 1 : 0];
+}
+
+static gb_status_t configure_iid_smem(const void* fn, size_t smem) {
+  if (smem == 0) return GB_OK;
+  int dev = 0, max_optin = 0;
+  cudaFuncAttributes attr;
+  if (cudaGetDevice(&dev) != cudaSuccess ||
+      cudaDeviceGetAttribute(&max_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) !=
+          cudaSuccess ||
+      cudaFuncGetAttributes(&attr, fn) != cudaSuccess) {
+    return GB_ERR_RUNTIME;
+  }
+  if ((size_t)max_optin <= attr.sharedSizeBytes) return GB_ERR_INVALID_ARG;
+  size_t limit = (size_t)max_optin - attr.sharedSizeBytes;
+  if (smem > limit) return GB_ERR_INVALID_ARG;
+  if (smem > 49152u) {
+    if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)limit) !=
+        cudaSuccess) {
+      return GB_ERR_RUNTIME;
+    }
+  }
+  return GB_OK;
+}
+
+extern "C" gb_status_t gb_cuda_iid_moments(const float* F, uint32_t R, uint32_t n, uint32_t C,
+                                           uint32_t B, uint32_t start, uint32_t k0, uint32_t k1,
+                                           uint32_t record, gb_cuda_iid_variant_t variant,
+                                           uint32_t block_size, float* out, uint32_t* index,
+                                           double* kernel_ms) {
+  if (!F || !out || R == 0 || R > 65535u || n == 0 || B == 0 || (C != 1 && C != 2)) {
+    return GB_ERR_INVALID_ARG;
+  }
+  if (variant < GB_CUDA_IID_PLAIN_GLOBAL || variant > GB_CUDA_IID_UNROLLED_SHARED) {
+    return GB_ERR_INVALID_ARG;
+  }
   if (block_size == 0) block_size = 256u;
-  if (block_size % 32u != 0) return GB_ERR_INVALID_ARG;
+  if (block_size % 32u != 0 || block_size > 1024u) return GB_ERR_INVALID_ARG;
+  if (!gb_cuda_available()) return GB_ERR_NO_DEVICE;
 
   if (record > B) record = B;
   bool rec = (record > 0 && index != NULL);
+  uint32_t rec_eff = rec ? record : 0u;
   uint32_t K = (C == 2) ? 5u : 1u;
   bool shared = (variant == GB_CUDA_IID_PLAIN_SHARED || variant == GB_CUDA_IID_UNROLLED_SHARED);
   size_t smem = shared ? (size_t)C * (size_t)n * sizeof(float) : 0u;
 
+  iid_kernel_fn fn = select_iid_kernel(C, variant, rec);
+  gb_status_t status = configure_iid_smem((const void*)fn, smem);
+  if (status != GB_OK) return status;
+
   size_t f_bytes = (size_t)R * (size_t)n * (size_t)C * sizeof(float);
   size_t out_bytes = (size_t)R * (size_t)B * (size_t)K * sizeof(float);
-  size_t idx_bytes = rec ? (size_t)R * (size_t)record * (size_t)n * sizeof(unsigned) : sizeof(unsigned);
+  size_t idx_bytes =
+      rec ? (size_t)R * (size_t)rec_eff * (size_t)n * sizeof(unsigned) : sizeof(unsigned);
 
   float *d_F = NULL, *d_out = NULL;
   unsigned* d_index = NULL;
   cudaEvent_t ev_start = NULL, ev_stop = NULL;
-  int status = GB_OK;
 
-  if (cudaMalloc(&d_F, f_bytes) != cudaSuccess || cudaMalloc(&d_out, out_bytes) != cudaSuccess ||
-      cudaMalloc(&d_index, idx_bytes) != cudaSuccess) {
-    status = GB_ERR_ALLOC;
-    goto cleanup;
-  }
-  if (cudaMemcpy(d_F, F, f_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
-      cudaEventCreate(&ev_start) != cudaSuccess || cudaEventCreate(&ev_stop) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaMalloc(&d_F, f_bytes), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_out, out_bytes), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_index, idx_bytes), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMemcpy(d_F, F, f_bytes, cudaMemcpyHostToDevice), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventCreate(&ev_start), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventCreate(&ev_stop), GB_ERR_RUNTIME);
 
   {
-    unsigned warps = block_size / 32u;
-    dim3 grid((B + warps - 1u) / warps, R);
-    cudaEventRecord(ev_start, 0);
-
-#define DISPATCH_IID(FN) FN<<<grid, block_size, smem>>>(d_F, n, B, start, k0, k1, record, d_out, d_index)
-    if (C == 2) {
-      if (variant == GB_CUDA_IID_PLAIN_GLOBAL) {
-        if (rec) DISPATCH_IID(iid_pairs_plain_global_record); else DISPATCH_IID(iid_pairs_plain_global);
-      } else if (variant == GB_CUDA_IID_PLAIN_SHARED) {
-        if (rec) DISPATCH_IID(iid_pairs_plain_shared_record); else DISPATCH_IID(iid_pairs_plain_shared);
-      } else if (variant == GB_CUDA_IID_UNROLLED_GLOBAL) {
-        if (rec) DISPATCH_IID(iid_pairs_unrolled_global_record); else DISPATCH_IID(iid_pairs_unrolled_global);
-      } else {
-        if (rec) DISPATCH_IID(iid_pairs_unrolled_shared_record); else DISPATCH_IID(iid_pairs_unrolled_shared);
-      }
-    } else {
-      if (variant == GB_CUDA_IID_PLAIN_GLOBAL) {
-        if (rec) DISPATCH_IID(iid_mean_plain_global_record); else DISPATCH_IID(iid_mean_plain_global);
-      } else if (variant == GB_CUDA_IID_PLAIN_SHARED) {
-        if (rec) DISPATCH_IID(iid_mean_plain_shared_record); else DISPATCH_IID(iid_mean_plain_shared);
-      } else if (variant == GB_CUDA_IID_UNROLLED_GLOBAL) {
-        if (rec) DISPATCH_IID(iid_mean_unrolled_global_record); else DISPATCH_IID(iid_mean_unrolled_global);
-      } else {
-        if (rec) DISPATCH_IID(iid_mean_unrolled_shared_record); else DISPATCH_IID(iid_mean_unrolled_shared);
-      }
-    }
-#undef DISPATCH_IID
-
-    cudaEventRecord(ev_stop, 0);
+    uint64_t warps = (uint64_t)(block_size / 32u);
+    uint64_t grid_x = ((uint64_t)B + warps - 1u) / warps;
+    dim3 grid((unsigned)grid_x, R);
+    CUDA_TRY(cudaEventRecord(ev_start, 0), GB_ERR_RUNTIME);
+    fn<<<grid, block_size, smem>>>(d_F, n, B, start, k0, k1, rec_eff, d_out, d_index);
+    CUDA_TRY(cudaGetLastError(), GB_ERR_RUNTIME);
+    CUDA_TRY(cudaEventRecord(ev_stop, 0), GB_ERR_RUNTIME);
   }
 
-  if (cudaGetLastError() != cudaSuccess || cudaEventSynchronize(ev_stop) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaEventSynchronize(ev_stop), GB_ERR_RUNTIME);
   if (kernel_ms) {
     float ms = 0.0f;
-    cudaEventElapsedTime(&ms, ev_start, ev_stop);
+    CUDA_TRY(cudaEventElapsedTime(&ms, ev_start, ev_stop), GB_ERR_RUNTIME);
     *kernel_ms = (double)ms;
   }
-  if (cudaMemcpy(out, d_out, out_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
-  if (rec && cudaMemcpy(index, d_index, idx_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
+  CUDA_TRY(cudaMemcpy(out, d_out, out_bytes, cudaMemcpyDeviceToHost), GB_ERR_RUNTIME);
+  if (rec) {
+    CUDA_TRY(cudaMemcpy(index, d_index, idx_bytes, cudaMemcpyDeviceToHost), GB_ERR_RUNTIME);
   }
 
 cleanup:
@@ -295,14 +330,16 @@ cleanup:
   return status;
 }
 
-extern "C" int gb_cuda_iid_poisson(const float* F, uint32_t R, uint32_t n, uint32_t C,
-                                   uint32_t B, uint32_t start, uint32_t k0, uint32_t k1,
-                                   uint32_t block_size, float* out, double* kernel_ms) {
-  if (!F || !out || R == 0 || n == 0 || B == 0 || (C != 1 && C != 2) || (start % 4u != 0)) {
+extern "C" gb_status_t gb_cuda_iid_poisson(const float* F, uint32_t R, uint32_t n, uint32_t C,
+                                           uint32_t B, uint32_t start, uint32_t k0, uint32_t k1,
+                                           uint32_t block_size, float* out, double* kernel_ms) {
+  if (!F || !out || R == 0 || R > 65535u || n == 0 || B == 0 || (C != 1 && C != 2) ||
+      (start % 4u != 0)) {
     return GB_ERR_INVALID_ARG;
   }
   if (block_size == 0) block_size = 256u;
-  if (block_size % 32u != 0) return GB_ERR_INVALID_ARG;
+  if (block_size % 32u != 0 || block_size > 1024u) return GB_ERR_INVALID_ARG;
+  if (!gb_cuda_available()) return GB_ERR_NO_DEVICE;
 
   uint32_t K = (C == 2) ? 6u : 2u;
   size_t f_bytes = (size_t)R * (size_t)n * (size_t)C * sizeof(float);
@@ -310,44 +347,36 @@ extern "C" int gb_cuda_iid_poisson(const float* F, uint32_t R, uint32_t n, uint3
 
   float *d_F = NULL, *d_out = NULL;
   cudaEvent_t ev_start = NULL, ev_stop = NULL;
-  int status = GB_OK;
+  gb_status_t status = GB_OK;
 
-  if (cudaMalloc(&d_F, f_bytes) != cudaSuccess || cudaMalloc(&d_out, out_bytes) != cudaSuccess) {
-    status = GB_ERR_ALLOC;
-    goto cleanup;
-  }
-  if (cudaMemcpy(d_F, F, f_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
-      cudaEventCreate(&ev_start) != cudaSuccess || cudaEventCreate(&ev_stop) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaMalloc(&d_F, f_bytes), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMalloc(&d_out, out_bytes), GB_ERR_ALLOC);
+  CUDA_TRY(cudaMemcpy(d_F, F, f_bytes, cudaMemcpyHostToDevice), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventCreate(&ev_start), GB_ERR_RUNTIME);
+  CUDA_TRY(cudaEventCreate(&ev_stop), GB_ERR_RUNTIME);
 
   {
-    unsigned groups = (B + 3u) / 4u;
-    unsigned warps = block_size / 32u;
-    dim3 grid((groups + warps - 1u) / warps, R);
-    cudaEventRecord(ev_start, 0);
+    uint64_t groups = ((uint64_t)B + 3u) / 4u;
+    uint64_t warps = (uint64_t)(block_size / 32u);
+    uint64_t grid_x = (groups + warps - 1u) / warps;
+    dim3 grid((unsigned)grid_x, R);
+    CUDA_TRY(cudaEventRecord(ev_start, 0), GB_ERR_RUNTIME);
     if (C == 2) {
       iid_pairs_poisson<<<grid, block_size>>>(d_F, n, B, start, k0, k1, d_out);
     } else {
       iid_mean_poisson<<<grid, block_size>>>(d_F, n, B, start, k0, k1, d_out);
     }
-    cudaEventRecord(ev_stop, 0);
+    CUDA_TRY(cudaGetLastError(), GB_ERR_RUNTIME);
+    CUDA_TRY(cudaEventRecord(ev_stop, 0), GB_ERR_RUNTIME);
   }
 
-  if (cudaGetLastError() != cudaSuccess || cudaEventSynchronize(ev_stop) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaEventSynchronize(ev_stop), GB_ERR_RUNTIME);
   if (kernel_ms) {
     float ms = 0.0f;
-    cudaEventElapsedTime(&ms, ev_start, ev_stop);
+    CUDA_TRY(cudaEventElapsedTime(&ms, ev_start, ev_stop), GB_ERR_RUNTIME);
     *kernel_ms = (double)ms;
   }
-  if (cudaMemcpy(out, d_out, out_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-    status = GB_ERR_RUNTIME;
-    goto cleanup;
-  }
+  CUDA_TRY(cudaMemcpy(out, d_out, out_bytes, cudaMemcpyDeviceToHost), GB_ERR_RUNTIME);
 
 cleanup:
   if (ev_start) cudaEventDestroy(ev_start);
@@ -357,4 +386,5 @@ cleanup:
   return status;
 }
 
+#undef CUDA_TRY
 #endif /* __CUDACC_RTC__ */
