@@ -255,11 +255,14 @@ st = gb_cuda_rao_wu(ytilde32, offset32, scale32, H, B_u32, 0, k0, k1, 0,
 
 ### Thin Python Bindings
 
+With Python 3.11 or later and a C11 compiler, run these commands from the repository root in an active virtual environment. The installation builds the native extension and installs the test dependencies.
+
 ```bash
-pip install -e ".[dev]"   # Builds native extension and installs thin Python wrapper
-pip install -e ".[cuda]"  # + PyTorch and Triton for the Tensor Core implicit GEMM kernel
-pytest
+python -m pip install -e ".[dev]"
+python -m pytest
 ```
+
+The NumPy example below runs `bootstrap_sums` on the CPU. To use the Triton kernel on a supported NVIDIA GPU, install PyTorch and Triton with `python -m pip install -e ".[cuda]"` and pass a CUDA tensor to `bootstrap_sums`.
 
 ```python
 import numpy as np
