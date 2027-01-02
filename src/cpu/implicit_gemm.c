@@ -29,9 +29,12 @@
 
 #define GB_TILE_BB 32
 #define GB_TILE_BB_SME 64
-#define GB_TILE_BB_SME_STRIDE 68 /* +4 elements avoids 512-byte L1d cache-set conflicts */
+/* 64-byte SME vector-aligned strides: 72 doubles = 576 B (9x64, non-pow2), 64 floats = 256 B. */
+#define GB_TILE_BB_SME_STRIDE_F64 72
+#define GB_TILE_BB_SME_STRIDE_F32 64
 #define GB_TILE_BN_POIS 64
 #define GB_TILE_BN_RAD 128
+#define GB_TILE_BN_SME 256
 #define GB_STACK_K_LIMIT 64
 
 /* Exact round(2^31 * F(k)) for k = 0..8 where F is the Poisson(1) CDF. */
@@ -181,15 +184,18 @@ static inline float32x4_t neon_poisson31_f32(uint32x4_t r) {
 
 static inline uint16x8_t neon_poisson16_u16(uint32x4_t r) {
   uint16x8_t u = vreinterpretq_u16_u32(r);
-  uint16x8_t w = vdupq_n_u16(0u);
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[0])));
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[1])));
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[2])));
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[3])));
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[4])));
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[5])));
-  w = vsubq_u16(w, vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[6])));
-  return w;
+  uint16x8_t c0 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[0]));
+  uint16x8_t c1 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[1]));
+  uint16x8_t c2 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[2]));
+  uint16x8_t c3 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[3]));
+  uint16x8_t c4 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[4]));
+  uint16x8_t c5 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[5]));
+  uint16x8_t c6 = vcgeq_u16(u, vdupq_n_u16((uint16_t)GB_CDF16[6]));
+  uint16x8_t s01 = vaddq_u16(c0, c1);
+  uint16x8_t s23 = vaddq_u16(c2, c3);
+  uint16x8_t s45 = vaddq_u16(c4, c5);
+  uint16x8_t neg = vaddq_u16(vaddq_u16(s01, s23), vaddq_u16(s45, c6));
+  return vsubq_u16(vdupq_n_u16(0u), neg);
 }
 
 static inline void store_f32x4_as_f64(double* dst, float32x4_t v) {
@@ -980,8 +986,8 @@ static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
   /* Use Apple SME cblas_dgemm for k >= 16 (full 16-wide ZA tiles); NEON microkernel wins at k < 16. */
   const int use_sme = (k >= 16 && k <= INT_MAX && B >= 32);
   const int64_t tile_bb = (use_sme && B >= 64) ? GB_TILE_BB_SME : GB_TILE_BB;
-  const int64_t w_stride = (tile_bb == GB_TILE_BB_SME) ? GB_TILE_BB_SME_STRIDE : GB_TILE_BB;
-  const int64_t step = use_sme ? GB_TILE_BN_RAD
+  const int64_t w_stride = (tile_bb == GB_TILE_BB_SME) ? GB_TILE_BB_SME_STRIDE_F64 : GB_TILE_BB;
+  const int64_t step = use_sme ? GB_TILE_BN_SME
                                : ((o->scheme == GB_WEIGHT_RADEMACHER && k <= 32) ? GB_TILE_BN_RAD
                                                                                  : GB_TILE_BN_POIS);
 #else
@@ -993,7 +999,7 @@ static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
                                                                        : GB_TILE_BN_POIS;
 #endif
 
-  double acc_stack[GB_TILE_BB_SME * GB_STACK_K_LIMIT];
+  _Alignas(64) double acc_stack[GB_TILE_BB_SME * GB_STACK_K_LIMIT];
   double* acc_buf = acc_stack;
   if (k > GB_STACK_K_LIMIT) {
     acc_buf = (double*)malloc((size_t)tile_bb * (size_t)k * sizeof(double));
@@ -1003,7 +1009,19 @@ static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
     }
   }
 
-  double w_t[GB_TILE_BN_RAD * GB_TILE_BB_SME_STRIDE];
+  _Alignas(64) double w_stack[GB_TILE_BN_RAD * GB_TILE_BB];
+  double* w_t = w_stack;
+#if defined(GB_USE_ACCELERATE_DGEMM)
+  if (use_sme) {
+    size_t w_bytes = ((size_t)step * (size_t)w_stride * sizeof(double) + 63u) & ~(size_t)63u;
+    w_t = (double*)aligned_alloc(64, w_bytes);
+    if (!w_t) {
+      if (acc_buf != acc_stack) free(acc_buf);
+      atomic_store_explicit(&ctx->alloc_failed, 1, memory_order_relaxed);
+      return;
+    }
+  }
+#endif
 
   for (int64_t s = lo_strip; s < hi_strip; ++s) {
     int64_t b0 = s * tile_bb;
@@ -1040,6 +1058,7 @@ static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
     }
   }
 
+  if (w_t != w_stack) free(w_t);
   if (acc_buf != acc_stack) free(acc_buf);
 }
 
@@ -1171,11 +1190,13 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
 #if defined(GB_USE_ACCELERATE_DGEMM)
   const int use_sme_f32 = (!use_fp64 && k >= 16 && k <= INT_MAX && B >= 32);
   const int64_t tile_bb = (use_sme_f32 && B >= 64) ? GB_TILE_BB_SME : GB_TILE_BB;
-  const int64_t w_stride_f32 = (tile_bb == GB_TILE_BB_SME) ? GB_TILE_BB_SME_STRIDE : GB_TILE_BB;
+  const int64_t w_stride_f32 = (tile_bb == GB_TILE_BB_SME) ? GB_TILE_BB_SME_STRIDE_F32 : GB_TILE_BB;
+  const int64_t f32_step = use_sme_f32 ? GB_TILE_BN_SME : GB_TILE_BN_RAD;
 #else
   const int use_sme_f32 = 0;
   const int64_t tile_bb = GB_TILE_BB;
   const int64_t w_stride_f32 = GB_TILE_BB;
+  const int64_t f32_step = GB_TILE_BN_RAD;
 #endif
   const size_t strip_elems = (size_t)tile_bb * (size_t)k;
 
@@ -1185,11 +1206,22 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
   float* delta_hi = !use_fp64 ? (float*)malloc(strip_elems * sizeof(float)) : NULL;
   float* delta_lo = (!use_fp64 && ctx->lo_f) ? (float*)malloc(strip_elems * sizeof(float)) : NULL;
 
+  double w_t[GB_TILE_BN_RAD][GB_TILE_BB];
+  _Alignas(64) float w_f32_stack[GB_TILE_BN_RAD * GB_TILE_BB];
+  float* w_f32 = w_f32_stack;
+#if defined(GB_USE_ACCELERATE_DGEMM)
+  if (use_sme_f32) {
+    size_t wf_bytes = ((size_t)f32_step * (size_t)w_stride_f32 * sizeof(float) + 63u) & ~(size_t)63u;
+    w_f32 = (float*)aligned_alloc(64, wf_bytes);
+  }
+#endif
+
   int ok = use_fp64 ? (acc64 != NULL)
-                    : (acc32 != NULL && delta_hi != NULL && (!use_comp || comp32 != NULL) &&
-                       (!ctx->lo_f || delta_lo != NULL));
+                    : (acc32 != NULL && delta_hi != NULL && w_f32 != NULL &&
+                       (!use_comp || comp32 != NULL) && (!ctx->lo_f || delta_lo != NULL));
   if (!ok) {
     atomic_store_explicit(&ctx->alloc_failed, 1, memory_order_relaxed);
+    if (w_f32 != w_f32_stack) free(w_f32);
     free(acc64);
     free(acc32);
     free(comp32);
@@ -1197,9 +1229,6 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
     free(delta_lo);
     return;
   }
-
-  double w_t[GB_TILE_BN_RAD][GB_TILE_BB];
-  float w_f32[GB_TILE_BN_RAD * GB_TILE_BB_SME_STRIDE];
 
   for (int64_t s = lo_strip; s < hi_strip; ++s) {
     int64_t b0 = s * tile_bb;
@@ -1250,8 +1279,8 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
         if (delta_lo) memset(delta_lo, 0, active * sizeof(float));
       }
 
-      for (int64_t s0 = n0; s0 < n1; s0 += GB_TILE_BN_RAD) {
-        int64_t s1 = (s0 + GB_TILE_BN_RAD < n1) ? (s0 + GB_TILE_BN_RAD) : n1;
+      for (int64_t s0 = n0; s0 < n1; s0 += f32_step) {
+        int64_t s1 = (s0 + f32_step < n1) ? (s0 + f32_step) : n1;
         int64_t sbn = s1 - s0;
         generate_weight_tile_f32(o->col0 + s0, o->col0 + s1, row0, bb, w_stride_f32, ctx->k0,
                                  ctx->k1, o->scheme, o->bits, o->rounds, w_f32);
@@ -1312,6 +1341,7 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
     }
   }
 
+  if (w_f32 != w_f32_stack) free(w_f32);
   free(acc64);
   free(acc32);
   free(comp32);

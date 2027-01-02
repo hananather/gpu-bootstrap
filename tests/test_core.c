@@ -708,15 +708,16 @@ static int test_metal_rao_wu_and_implicit_gemm(void) {
   free(y64);
 
   /*
-   * 2. Metal simdgroup_matrix implicit GEMM T = W Phi parity across:
-   *    - k8  (k=5,  Split-N n=4352)
-   *    - k32 (k=17, n=512 unsplit + Split-N n=4352)
-   *    - k64 (k=71, Split-N n=4352, exercises both k64 Poisson + k32 Rad + CPU SME)
+   * 2. Metal implicit GEMM T = W Phi parity across all 4 kernel tiers + CPU SME bn=256:
+   *    - dot_k4 (k = 1, 2, 3, 4; non-aligned n=4357 tails + Split-N + col0 sharding)
+   *    - mma_k8 (k = 5; unaligned k + Split-N)
+   *    - mma_k32 (k = 17 unsplit + explicit W*Phi CPU SME check; k = 32 crossing 8192 flush)
+   *    - mma_k64 (k = 71; 8-sg 64x64x32 unaligned k/B + crossing 8192 flush)
    */
-  const uint32_t cases_n[4] = {512u, 4352u, 4352u, 4352u};
-  const uint32_t cases_k[4] = {17u, 5u, 17u, 71u};
-  const uint32_t cases_B[4] = {96u, 70u, 70u, 70u};
-  for (int ci = 0; ci < 4; ++ci) {
+  const uint32_t cases_n[8] = {4357u, 4357u, 4357u, 4357u, 4352u, 512u, 9000u, 9000u};
+  const uint32_t cases_k[8] = {1u, 2u, 3u, 4u, 5u, 17u, 32u, 71u};
+  const uint32_t cases_B[8] = {70u, 70u, 70u, 70u, 70u, 96u, 70u, 70u};
+  for (int ci = 0; ci < 8; ++ci) {
     uint32_t ng = cases_n[ci], kg = cases_k[ci], Bg = cases_B[ci];
     double* phi64 = (double*)malloc((size_t)ng * kg * sizeof(double));
     float* phi32 = (float*)malloc((size_t)ng * kg * sizeof(float));
@@ -745,8 +746,8 @@ static int test_metal_rao_wu_and_implicit_gemm(void) {
       CHECK(gb_metal_implicit_gemm(phi32, ng, kg, Bg, 2026ULL, &go, t_mtl, &ms) == GB_OK,
             "Metal gemm failed");
 
-      /* Cross-check CPU SME / NEON (fp64 + compensated fp32 + fp16-split) against explicit W * Phi. */
-      if (ci == 0 && s == 0) {
+      /* Cross-check CPU SME bn=256 / NEON (fp64 + compensated fp32 + fp16-split) vs explicit W*Phi. */
+      if (ci == 5) {
         int32_t* Wref = (int32_t*)malloc((size_t)Bg * ng * sizeof(int32_t));
         double* t_comp = (double*)malloc((size_t)Bg * kg * sizeof(double));
         double* t_split = (double*)malloc((size_t)Bg * kg * sizeof(double));
@@ -754,7 +755,7 @@ static int test_metal_rao_wu_and_implicit_gemm(void) {
         CHECK(gb_weights_cpu(ng, Bg, 2026ULL, &go, Wref) == GB_OK, "gb_weights_cpu failed");
         gb_gemm_opts_t gc = go;
         gc.accum = GB_ACCUM_COMPENSATED;
-        gc.block_n = 128;
+        gc.block_n = 512;
         CHECK(gb_implicit_gemm_cpu(phi64, ng, kg, Bg, 2026ULL, &gc, t_comp) == GB_OK,
               "CPU compensated gemm failed");
         gc.simulate_fp16_split = 1;
@@ -780,6 +781,22 @@ static int test_metal_rao_wu_and_implicit_gemm(void) {
         free(t_split);
         free(t_comp);
         free(Wref);
+      }
+
+      /* Also verify direct GB_ACCUM_FP32 (!FC_USE_COMP) path on dot_k4 and 8-sg mma_k64. */
+      if ((ci == 0 || ci == 3 || ci == 7) && s != 1) {
+        gb_gemm_opts_t gf = go;
+        gf.accum = GB_ACCUM_FP32;
+        CHECK(gb_metal_implicit_gemm(phi32, ng, kg, Bg, 2026ULL, &gf, t_sh, &ms) == GB_OK,
+              "Metal fp32 gemm failed");
+        double mr_f = 1e-12, md_f = 0.0;
+        for (size_t i = 0; i < (size_t)Bg * kg; ++i) {
+          double a = fabs(t_cpu[i]);
+          double d = fabs(t_sh[i] - t_cpu[i]);
+          if (a > mr_f) mr_f = a;
+          if (d > md_f) md_f = d;
+        }
+        CHECK(md_f <= 2e-5 * mr_f, "Metal fp32 implicit GEMM mismatch vs CPU fp64");
       }
 
       /* Sharded col0 = 0 + split_n must match unsharded Metal & CPU. */

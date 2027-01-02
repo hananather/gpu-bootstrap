@@ -33,7 +33,7 @@ static id<MTLComputePipelineState> g_pipe_rw_sub4_rec = nil;
 static id<MTLComputePipelineState> g_pipe_rw_sg = nil;
 static id<MTLComputePipelineState> g_pipe_rw_sg_rec = nil;
 static id<MTLComputePipelineState> g_pipe_gemm_reduce = nil;
-static id<MTLComputePipelineState> g_gemm_psos[3][32]; /* [kern 0=k8,1=k32,2=k64][5-bit flags] */
+static id<MTLComputePipelineState> g_gemm_psos[4][32]; /* [0=k8,1=k32,2=k64,3=dot_k4][5-bit flags] */
 static pthread_mutex_t g_pso_mu = PTHREAD_MUTEX_INITIALIZER;
 static size_t g_page_size = 16384u;
 static char g_device_name[256] = {0};
@@ -131,10 +131,11 @@ static id<MTLComputePipelineState> get_gemm_pso(int kern_id, bool is_rad, bool b
   pthread_mutex_lock(&g_pso_mu);
   id<MTLComputePipelineState> pso = g_gemm_psos[kern_id][key];
   if (pso == nil && g_gemm_lib != nil) {
-    static NSString* const kNames[3] = {
+    static NSString* const kNames[4] = {
       @"implicit_gemm_mma_k8",
       @"implicit_gemm_mma_k32",
       @"implicit_gemm_mma_k64",
+      @"implicit_gemm_dot_k4",
     };
     MTLFunctionConstantValues* cv = [[MTLFunctionConstantValues alloc] init];
     [cv setConstantValue:&is_rad type:MTLDataTypeBool atIndex:0];
@@ -631,41 +632,49 @@ gb_status_t gb_metal_implicit_gemm(const float* phi, uint32_t n, uint32_t k, uin
 
   /* Select kernel geometry, compile-time specialization, and Split-N factor. */
   int kern_id = 1;
-  uint32_t gx = 1u, gy = 1u, bk = 32u;
-  if (k <= 8u) {
+  uint32_t gx = 1u, gy = 1u, bk = 32u, tg_threads = 128u;
+  if (k <= 4u) {
+    kern_id = 3;
+    gx = (B + 31u) / 32u;
+    gy = 1u;
+    bk = 1u;
+    tg_threads = 32u;
+  } else if (k <= 8u) {
     kern_id = 0;
     gx = (B + 63u) / 64u;
     gy = 1u;
     bk = 8u;
   } else if (k >= 64u) {
     kern_id = 2;
-    gx = (B + 31u) / 32u;
+    gx = (B + 63u) / 64u;
     gy = (k + 63u) / 64u;
     bk = 64u;
+    tg_threads = 256u;
   } else {
     kern_id = 1;
-    gx = (B + 31u) / 32u;
+    gx = (B + 63u) / 64u;
     gy = (k + 31u) / 32u;
     bk = 32u;
   }
-  const uint32_t tg_threads = 128u;
 
   bool is_rad = (o.scheme == GB_WEIGHT_RADEMACHER);
   bool bits32 = (!is_rad && o.bits == 32);
   bool use_comp = (o.accum != GB_ACCUM_FP32);
   bool rounds10 = (o.rounds == 10);
-  bool aligned_k = ((k % bk) == 0u);
+  bool aligned_k = (kern_id == 3) ? (k == 1u) : ((k % bk) == 0u);
 
   id<MTLComputePipelineState> pipe =
       get_gemm_pso(kern_id, is_rad, bits32, use_comp, rounds10, aligned_k);
   if (!pipe) return GB_ERR_RUNTIME;
 
   uint32_t base_tgs = gx * gy;
+  uint32_t target_tgs = (kern_id == 3) ? 1024u : ((kern_id == 2) ? 256u : 512u);
+  uint32_t min_tgs = (kern_id == 3) ? 768u : ((kern_id == 2) ? 192u : 384u);
   uint32_t n_splits = 1u;
   uint32_t n_chunk = n;
-  /* Target >= 512 threadgroups (~8-12 full waves on 20-40 core GPUs); cap by physics, not 16. */
-  if (base_tgs < 384u && n >= 4096u && out_elems > 0u && out_elems <= (size_t)4u * 1024u * 1024u) {
-    uint32_t want = (512u + base_tgs - 1u) / base_tgs;
+  /* Saturate all GPU cores with physics-bounded Split-N (min 1024 rows/split, <= 32 MB partial). */
+  if (base_tgs < min_tgs && n >= 4096u && out_elems > 0u && out_elems <= (size_t)4u * 1024u * 1024u) {
+    uint32_t want = (target_tgs + base_tgs - 1u) / base_tgs;
     uint32_t max_by_n = n / 1024u;
     size_t max_by_mem = ((size_t)4u * 1024u * 1024u) / out_elems;
     if (want > max_by_n) want = max_by_n;
