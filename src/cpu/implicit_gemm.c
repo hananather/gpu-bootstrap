@@ -16,12 +16,19 @@
 #include "parallel.h"
 #include "philox_cpu.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__) && defined(GPU_BOOTSTRAP_HAS_ACCELERATE)
+#include <Accelerate/Accelerate.h>
+#define GB_USE_ACCELERATE_DGEMM 1
+#endif
+
 #define GB_TILE_BB 32
+#define GB_TILE_BB_SME 64
 #define GB_TILE_BN_POIS 64
 #define GB_TILE_BN_RAD 128
 #define GB_STACK_K_LIMIT 64
@@ -191,8 +198,9 @@ static inline void store_f32x4_as_f64(double* dst, float32x4_t v) {
 #endif
 
 static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, int64_t bb,
-                                     uint32_t k0, uint32_t k1, gb_weight_scheme_t scheme, int bits,
-                                     int rounds, double w_t[][GB_TILE_BB]) {
+                                     int64_t w_stride, uint32_t k0, uint32_t k1,
+                                     gb_weight_scheme_t scheme, int bits, int rounds,
+                                     double* GB_RESTRICT w_t) {
   int64_t b = 0;
 
   if (scheme == GB_WEIGHT_RADEMACHER) {
@@ -201,8 +209,7 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
 #if defined(GB_PHILOX_NEON)
     static const uint32_t k_lanes[4] = {0u, 1u, 2u, 3u};
     const uint32x4_t lanes = vld1q_u32(k_lanes);
-    const uint32x4_t u_one = vdupq_n_u32(1u);
-    const int32x4_t s_one = vdupq_n_s32(1);
+    const uint32x4_t f32_one_bits = vdupq_n_u32(0x3F800000u);
     for (; b + 4 <= bb; b += 4) {
       uint32x4_t vrow = vaddq_u32(vdupq_n_u32(row0 + (uint32_t)b), lanes);
       for (int64_t q = q0; q < q1; ++q) {
@@ -212,12 +219,14 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         if (base >= g_n0 && base + 128 <= g_n1) {
           int64_t jbase = base - g_n0;
           for (int e = 0; e < 4; ++e) {
-            uint32x4_t v = c[e];
+            /* Bit 0 == 1 -> +1.0 (sign 0), Bit 0 == 0 -> -1.0 (sign 1) via IEEE-754 sign bit. */
+            uint32x4_t inv = vmvnq_u32(c[e]);
+            double* dst = w_t + (size_t)(jbase + e * 32) * (size_t)w_stride + (size_t)b;
             for (int bit = 0; bit < 32; ++bit) {
-              int32x4_t s = vsubq_s32(vshlq_n_s32(vreinterpretq_s32_u32(vandq_u32(v, u_one)), 1),
-                                      s_one);
-              store_f32x4_as_f64(&w_t[jbase + e * 32 + bit][b], vcvtq_f32_s32(s));
-              v = vshrq_n_u32(v, 1);
+              float32x4_t f = vreinterpretq_f32_u32(vorrq_u32(vshlq_n_u32(inv, 31), f32_one_bits));
+              store_f32x4_as_f64(dst, f);
+              inv = vshrq_n_u32(inv, 1);
+              dst += w_stride;
             }
           }
         } else {
@@ -227,9 +236,10 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
           int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
           for (int64_t j = lo; j < hi; ++j) {
             int64_t loc = j - base;
+            double* dst = w_t + (size_t)(j - g_n0) * (size_t)w_stride + (size_t)b;
             for (int l = 0; l < 4; ++l) {
               uint32_t bit = (words[loc >> 5][l] >> (uint32_t)(loc & 31)) & 1u;
-              w_t[j - g_n0][b + l] = (double)(2 * (int32_t)bit - 1);
+              dst[l] = (double)(2 * (int32_t)bit - 1);
             }
           }
         }
@@ -245,9 +255,10 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         int64_t hi = (base + 128) < g_n1 ? (base + 128) : g_n1;
         for (int64_t j = lo; j < hi; ++j) {
           int64_t loc = j - base;
+          double* dst = w_t + (size_t)(j - g_n0) * (size_t)w_stride + (size_t)b;
           for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
             uint32_t bit = (words[loc >> 5][l] >> (uint32_t)(loc & 31)) & 1u;
-            w_t[j - g_n0][b + l] = (double)(2 * (int32_t)bit - 1);
+            dst[l] = (double)(2 * (int32_t)bit - 1);
           }
         }
       }
@@ -263,7 +274,7 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         for (int64_t j = lo; j < hi; ++j) {
           int64_t loc = j - base;
           uint32_t bit = (c[loc >> 5] >> (uint32_t)(loc & 31)) & 1u;
-          w_t[j - g_n0][b] = (double)(2 * (int32_t)bit - 1);
+          w_t[(size_t)(j - g_n0) * (size_t)w_stride + (size_t)b] = (double)(2 * (int32_t)bit - 1);
         }
       }
     }
@@ -285,7 +296,8 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         if (base >= g_n0 && base + 4 <= g_n1) {
           int64_t jbase = base - g_n0;
           for (int e = 0; e < 4; ++e) {
-            store_f32x4_as_f64(&w_t[jbase + e][b], neon_poisson31_f32(c[e]));
+            store_f32x4_as_f64(w_t + (size_t)(jbase + e) * (size_t)w_stride + (size_t)b,
+                               neon_poisson31_f32(c[e]));
           }
         } else {
           uint32_t words[4][4];
@@ -293,7 +305,8 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
           for (int e = 0; e < 4; ++e) {
             int64_t j = base + e;
             if (j >= g_n0 && j < g_n1) {
-              for (int l = 0; l < 4; ++l) w_t[j - g_n0][b + l] = (double)poisson31(words[e][l]);
+              double* dst = w_t + (size_t)(j - g_n0) * (size_t)w_stride + (size_t)b;
+              for (int l = 0; l < 4; ++l) dst[l] = (double)poisson31(words[e][l]);
             }
           }
         }
@@ -308,8 +321,9 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         for (int e = 0; e < 4; ++e) {
           int64_t j = base + e;
           if (j >= g_n0 && j < g_n1) {
+            double* dst = w_t + (size_t)(j - g_n0) * (size_t)w_stride + (size_t)b;
             for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
-              w_t[j - g_n0][b + l] = (double)poisson31(words[e][l]);
+              dst[l] = (double)poisson31(words[e][l]);
             }
           }
         }
@@ -323,7 +337,9 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         int64_t base = q * 4;
         for (int e = 0; e < 4; ++e) {
           int64_t j = base + e;
-          if (j >= g_n0 && j < g_n1) w_t[j - g_n0][b] = (double)poisson31(c[e]);
+          if (j >= g_n0 && j < g_n1) {
+            w_t[(size_t)(j - g_n0) * (size_t)w_stride + (size_t)b] = (double)poisson31(c[e]);
+          }
         }
       }
     }
@@ -348,8 +364,10 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
           uint16x8_t w16 = neon_poisson16_u16(c[e]);
           uint16x4_t w_lo = vuzp1_u16(vget_low_u16(w16), vget_high_u16(w16));
           uint16x4_t w_hi = vuzp2_u16(vget_low_u16(w16), vget_high_u16(w16));
-          store_f32x4_as_f64(&w_t[jbase + 2 * e][b], vcvtq_f32_u32(vmovl_u16(w_lo)));
-          store_f32x4_as_f64(&w_t[jbase + 2 * e + 1][b], vcvtq_f32_u32(vmovl_u16(w_hi)));
+          store_f32x4_as_f64(w_t + (size_t)(jbase + 2 * e) * (size_t)w_stride + (size_t)b,
+                             vcvtq_f32_u32(vmovl_u16(w_lo)));
+          store_f32x4_as_f64(w_t + (size_t)(jbase + 2 * e + 1) * (size_t)w_stride + (size_t)b,
+                             vcvtq_f32_u32(vmovl_u16(w_hi)));
         }
       } else {
         uint32_t words[4][4];
@@ -358,14 +376,12 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
           int64_t j0 = base + 2 * e;
           int64_t j1 = j0 + 1;
           if (j0 >= g_n0 && j0 < g_n1) {
-            for (int l = 0; l < 4; ++l) {
-              w_t[j0 - g_n0][b + l] = (double)poisson16(words[e][l] & 0xFFFFu);
-            }
+            double* dst = w_t + (size_t)(j0 - g_n0) * (size_t)w_stride + (size_t)b;
+            for (int l = 0; l < 4; ++l) dst[l] = (double)poisson16(words[e][l] & 0xFFFFu);
           }
           if (j1 >= g_n0 && j1 < g_n1) {
-            for (int l = 0; l < 4; ++l) {
-              w_t[j1 - g_n0][b + l] = (double)poisson16((words[e][l] >> 16) & 0xFFFFu);
-            }
+            double* dst = w_t + (size_t)(j1 - g_n0) * (size_t)w_stride + (size_t)b;
+            for (int l = 0; l < 4; ++l) dst[l] = (double)poisson16((words[e][l] >> 16) & 0xFFFFu);
           }
         }
       }
@@ -381,13 +397,15 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
         int64_t j0 = base + 2 * e;
         int64_t j1 = j0 + 1;
         if (j0 >= g_n0 && j0 < g_n1) {
+          double* dst = w_t + (size_t)(j0 - g_n0) * (size_t)w_stride + (size_t)b;
           for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
-            w_t[j0 - g_n0][b + l] = (double)poisson16(words[e][l] & 0xFFFFu);
+            dst[l] = (double)poisson16(words[e][l] & 0xFFFFu);
           }
         }
         if (j1 >= g_n0 && j1 < g_n1) {
+          double* dst = w_t + (size_t)(j1 - g_n0) * (size_t)w_stride + (size_t)b;
           for (int l = 0; l < PHILOX_SIMD_LANES; ++l) {
-            w_t[j1 - g_n0][b + l] = (double)poisson16((words[e][l] >> 16) & 0xFFFFu);
+            dst[l] = (double)poisson16((words[e][l] >> 16) & 0xFFFFu);
           }
         }
       }
@@ -402,8 +420,14 @@ static void generate_weight_tile_f64(int64_t g_n0, int64_t g_n1, uint32_t row0, 
       for (int e = 0; e < 4; ++e) {
         int64_t j0 = base + 2 * e;
         int64_t j1 = j0 + 1;
-        if (j0 >= g_n0 && j0 < g_n1) w_t[j0 - g_n0][b] = (double)poisson16(c[e] & 0xFFFFu);
-        if (j1 >= g_n0 && j1 < g_n1) w_t[j1 - g_n0][b] = (double)poisson16((c[e] >> 16) & 0xFFFFu);
+        if (j0 >= g_n0 && j0 < g_n1) {
+          w_t[(size_t)(j0 - g_n0) * (size_t)w_stride + (size_t)b] =
+              (double)poisson16(c[e] & 0xFFFFu);
+        }
+        if (j1 >= g_n0 && j1 < g_n1) {
+          w_t[(size_t)(j1 - g_n0) * (size_t)w_stride + (size_t)b] =
+              (double)poisson16((c[e] >> 16) & 0xFFFFu);
+        }
       }
     }
   }
@@ -623,33 +647,57 @@ static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
   const int64_t k = ctx->k;
   const int64_t B = ctx->B;
   const gb_gemm_opts_t* o = &ctx->o;
-  const int64_t step = (o->scheme == GB_WEIGHT_RADEMACHER) ? GB_TILE_BN_RAD : GB_TILE_BN_POIS;
+#if defined(GB_USE_ACCELERATE_DGEMM)
+  /* Use Apple SME cblas_dgemm for k >= 16 (full 16-wide ZA tiles); NEON microkernel wins at k < 16. */
+  const int use_sme = (k >= 16 && k <= INT_MAX && B >= 32);
+  const int64_t tile_bb = (use_sme && B >= 64) ? GB_TILE_BB_SME : GB_TILE_BB;
+  const int64_t step = use_sme ? GB_TILE_BN_RAD
+                               : ((o->scheme == GB_WEIGHT_RADEMACHER && k <= 32) ? GB_TILE_BN_RAD
+                                                                                 : GB_TILE_BN_POIS);
+#else
+  const int use_sme = 0;
+  const int64_t tile_bb = GB_TILE_BB;
+  /* Keep w_t + phi_tile + acc_buf inside L1d (128 KiB on Apple M4) when k > 32. */
+  const int64_t step = (o->scheme == GB_WEIGHT_RADEMACHER && k <= 32) ? GB_TILE_BN_RAD
+                                                                       : GB_TILE_BN_POIS;
+#endif
 
-  double acc_stack[GB_TILE_BB * GB_STACK_K_LIMIT];
+  double acc_stack[GB_TILE_BB_SME * GB_STACK_K_LIMIT];
   double* acc_buf = acc_stack;
   if (k > GB_STACK_K_LIMIT) {
-    acc_buf = (double*)malloc((size_t)GB_TILE_BB * (size_t)k * sizeof(double));
+    acc_buf = (double*)malloc((size_t)tile_bb * (size_t)k * sizeof(double));
     if (!acc_buf) {
       atomic_store_explicit(&ctx->alloc_failed, 1, memory_order_relaxed);
       return;
     }
   }
 
-  double w_t[GB_TILE_BN_RAD][GB_TILE_BB];
+  double w_t[GB_TILE_BN_RAD * GB_TILE_BB_SME];
 
   for (int64_t s = lo_strip; s < hi_strip; ++s) {
-    int64_t b0 = s * GB_TILE_BB;
-    int64_t bb = (b0 + GB_TILE_BB <= B) ? GB_TILE_BB : (B - b0);
+    int64_t b0 = s * tile_bb;
+    int64_t bb = (b0 + tile_bb <= B) ? tile_bb : (B - b0);
     uint32_t row0 = (uint32_t)((uint64_t)o->row0 + (uint64_t)b0);
 
-    memset(acc_buf, 0, (size_t)bb * (size_t)k * sizeof(double));
+    if (!use_sme) {
+      memset(acc_buf, 0, (size_t)bb * (size_t)k * sizeof(double));
+    }
 
     for (int64_t n0 = 0; n0 < n; n0 += step) {
       int64_t n1 = (n0 + step < n) ? (n0 + step) : n;
       int64_t bn = n1 - n0;
-      generate_weight_tile_f64(o->col0 + n0, o->col0 + n1, row0, bb, ctx->k0, ctx->k1, o->scheme,
-                               o->bits, o->rounds, w_t);
-      gemm_accum_f64(w_t, ctx->phi + (size_t)n0 * (size_t)k, bn, bb, k, acc_buf);
+      generate_weight_tile_f64(o->col0 + n0, o->col0 + n1, row0, bb, tile_bb, ctx->k0, ctx->k1,
+                               o->scheme, o->bits, o->rounds, w_t);
+#if defined(GB_USE_ACCELERATE_DGEMM)
+      if (use_sme) {
+        cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)bb, (int)k, (int)bn, 1.0, w_t,
+                    (int)tile_bb, ctx->phi + (size_t)n0 * (size_t)k, (int)k,
+                    (n0 == 0 ? 0.0 : 1.0), acc_buf, (int)k);
+        continue;
+      }
+#endif
+      gemm_accum_f64((const double(*)[GB_TILE_BB])w_t, ctx->phi + (size_t)n0 * (size_t)k, bn, bb, k,
+                     acc_buf);
     }
 
     double* out_strip = ctx->out + (size_t)b0 * (size_t)k;
@@ -668,7 +716,12 @@ static void fp64_stream_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
 static gb_status_t implicit_gemm_fp64_stream(const double* GB_RESTRICT phi, int64_t n, int64_t k,
                                              int64_t B, uint32_t k0, uint32_t k1,
                                              const gb_gemm_opts_t* o, double* GB_RESTRICT out) {
-  int64_t nstrips = (B + GB_TILE_BB - 1) / GB_TILE_BB;
+#if defined(GB_USE_ACCELERATE_DGEMM)
+  int64_t tile_bb = (k >= 16 && k <= INT_MAX && B >= 64) ? GB_TILE_BB_SME : GB_TILE_BB;
+#else
+  int64_t tile_bb = GB_TILE_BB;
+#endif
+  int64_t nstrips = (B + tile_bb - 1) / tile_bb;
   fp64_stream_ctx_t ctx;
   ctx.phi = phi;
   ctx.n = n;
@@ -794,8 +847,8 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
       for (int64_t n0 = 0; n0 < n; n0 += GB_TILE_BN_RAD) {
         int64_t n1 = (n0 + GB_TILE_BN_RAD < n) ? (n0 + GB_TILE_BN_RAD) : n;
         int64_t bn = n1 - n0;
-        generate_weight_tile_f64(o->col0 + n0, o->col0 + n1, row0, bb, ctx->k0, ctx->k1, o->scheme,
-                                 o->bits, o->rounds, w_t);
+        generate_weight_tile_f64(o->col0 + n0, o->col0 + n1, row0, bb, GB_TILE_BB, ctx->k0,
+                                 ctx->k1, o->scheme, o->bits, o->rounds, &w_t[0][0]);
         for (int64_t j = 0; j < bn; ++j) {
           const float* ph = ctx->hi_f + (size_t)(n0 + j) * (size_t)k;
           const float* pl = ctx->lo_f ? (ctx->lo_f + (size_t)(n0 + j) * (size_t)k) : NULL;
@@ -833,8 +886,8 @@ static void tiled_worker(int64_t lo_strip, int64_t hi_strip, void* raw) {
       for (int64_t s0 = n0; s0 < n1; s0 += GB_TILE_BN_RAD) {
         int64_t s1 = (s0 + GB_TILE_BN_RAD < n1) ? (s0 + GB_TILE_BN_RAD) : n1;
         int64_t sbn = s1 - s0;
-        generate_weight_tile_f64(o->col0 + s0, o->col0 + s1, row0, bb, ctx->k0, ctx->k1, o->scheme,
-                                 o->bits, o->rounds, w_t);
+        generate_weight_tile_f64(o->col0 + s0, o->col0 + s1, row0, bb, GB_TILE_BB, ctx->k0,
+                                 ctx->k1, o->scheme, o->bits, o->rounds, &w_t[0][0]);
         for (int64_t j = 0; j < sbn; ++j) {
           const float* ph = ctx->hi_f + (size_t)(s0 + j) * (size_t)k;
           const float* pl = delta_lo ? (ctx->lo_f + (size_t)(s0 + j) * (size_t)k) : NULL;

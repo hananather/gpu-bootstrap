@@ -193,10 +193,86 @@ static void iid_simd_worker(int64_t lo, int64_t hi, void* raw) {
     double lane[5][PHILOX_SIMD_LANES] = {{0.0}};
     double s[5] = {0.0};
     uint32_t q = 0;
-    for (; 4ULL * ((uint64_t)q + PHILOX_SIMD_LANES) <= m; q += PHILOX_SIMD_LANES) {
-      uint32_t idx[4][PHILOX_SIMD_LANES];
-      philox_draw_simd(q, replicate, (uint32_t)r, m, ctx->threshold, ctx->k0, ctx->k1, idx, kept);
-      gather_moments(lane, f, ctx->C, idx);
+#if defined(GB_PHILOX_NEON)
+    if (!kept) {
+      if (ctx->C == 1) {
+        double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        for (; 4ULL * ((uint64_t)q + 4ULL) <= m; q += 4u) {
+          uint32x4_t hi[4];
+          if (__builtin_expect(
+                  philox_blocks_lemire_neon_reg(q, replicate, (uint32_t)r, m, ctx->threshold,
+                                                ctx->k0, ctx->k1, hi),
+                  0)) {
+            for (int l = 0; l < 4; ++l) {
+              uint32_t tmp[4];
+              scalar_block(q + (uint32_t)l, 4, replicate, (uint32_t)r, m, ctx->threshold, ctx->k0,
+                           ctx->k1, tmp);
+              double sum_l = ((double)f[tmp[0]] + (double)f[tmp[1]]) +
+                             ((double)f[tmp[2]] + (double)f[tmp[3]]);
+              if (l == 0) a0 += sum_l;
+              else if (l == 1) a1 += sum_l;
+              else if (l == 2) a2 += sum_l;
+              else a3 += sum_l;
+            }
+          } else {
+            a0 += ((double)f[vgetq_lane_u32(hi[0], 0)] + (double)f[vgetq_lane_u32(hi[1], 0)]) +
+                  ((double)f[vgetq_lane_u32(hi[2], 0)] + (double)f[vgetq_lane_u32(hi[3], 0)]);
+            a1 += ((double)f[vgetq_lane_u32(hi[0], 1)] + (double)f[vgetq_lane_u32(hi[1], 1)]) +
+                  ((double)f[vgetq_lane_u32(hi[2], 1)] + (double)f[vgetq_lane_u32(hi[3], 1)]);
+            a2 += ((double)f[vgetq_lane_u32(hi[0], 2)] + (double)f[vgetq_lane_u32(hi[1], 2)]) +
+                  ((double)f[vgetq_lane_u32(hi[2], 2)] + (double)f[vgetq_lane_u32(hi[3], 2)]);
+            a3 += ((double)f[vgetq_lane_u32(hi[0], 3)] + (double)f[vgetq_lane_u32(hi[1], 3)]) +
+                  ((double)f[vgetq_lane_u32(hi[2], 3)] + (double)f[vgetq_lane_u32(hi[3], 3)]);
+          }
+        }
+        lane[0][0] = a0;
+        lane[0][1] = a1;
+        lane[0][2] = a2;
+        lane[0][3] = a3;
+      } else {
+        for (; 4ULL * ((uint64_t)q + 4ULL) <= m; q += 4u) {
+          uint32x4_t hi[4];
+          if (__builtin_expect(
+                  philox_blocks_lemire_neon_reg(q, replicate, (uint32_t)r, m, ctx->threshold,
+                                                ctx->k0, ctx->k1, hi),
+                  0)) {
+            uint32_t idx[4][4];
+            for (int l = 0; l < 4; ++l) {
+              uint32_t tmp[4];
+              scalar_block(q + (uint32_t)l, 4, replicate, (uint32_t)r, m, ctx->threshold, ctx->k0,
+                           ctx->k1, tmp);
+              for (int e = 0; e < 4; ++e) idx[e][l] = tmp[e];
+            }
+            gather_moments(lane, f, 2, idx);
+          } else {
+            for (int e = 0; e < 4; ++e) {
+              uint32_t i0 = vgetq_lane_u32(hi[e], 0);
+              uint32_t i1 = vgetq_lane_u32(hi[e], 1);
+              uint32_t i2 = vgetq_lane_u32(hi[e], 2);
+              uint32_t i3 = vgetq_lane_u32(hi[e], 3);
+              uint32_t ids[4] = {i0, i1, i2, i3};
+              for (int l = 0; l < 4; ++l) {
+                int64_t pos = 2 * (int64_t)ids[l];
+                double x = (double)f[pos];
+                double y = (double)f[pos + 1];
+                lane[0][l] += x;
+                lane[1][l] += y;
+                lane[2][l] += x * x;
+                lane[3][l] += y * y;
+                lane[4][l] += x * y;
+              }
+            }
+          }
+        }
+      }
+    } else
+#endif
+    {
+      for (; 4ULL * ((uint64_t)q + PHILOX_SIMD_LANES) <= m; q += PHILOX_SIMD_LANES) {
+        uint32_t idx[4][PHILOX_SIMD_LANES];
+        philox_draw_simd(q, replicate, (uint32_t)r, m, ctx->threshold, ctx->k0, ctx->k1, idx, kept);
+        gather_moments(lane, f, ctx->C, idx);
+      }
     }
     for (int64_t c = 0; c < ctx->K; ++c) {
       for (int l = 0; l < PHILOX_SIMD_LANES; ++l) s[c] += lane[c][l];

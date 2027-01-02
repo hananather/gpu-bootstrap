@@ -34,10 +34,10 @@ LIBS     := -lm
 ifeq ($(UNAME_S),Darwin)
   SHLIB       := $(BUILD_DIR)/libgpubootstrap.dylib
   SHLIB_FLAGS := -dynamiclib -install_name @rpath/libgpubootstrap.dylib
-  CFLAGS_COMMON += -DGPU_BOOTSTRAP_HAS_METAL
+  CFLAGS_COMMON += -DGPU_BOOTSTRAP_HAS_METAL -DGPU_BOOTSTRAP_HAS_ACCELERATE -DACCELERATE_NEW_LAPACK
   METAL_OBJ   := $(BUILD_DIR)/metal_host.o
   LIB_OBJS    += $(METAL_OBJ)
-  LIBS        += -framework Metal -framework Foundation
+  LIBS        += -framework Metal -framework Foundation -framework Accelerate
 else
   SHLIB       := $(BUILD_DIR)/libgpubootstrap.so
   SHLIB_FLAGS := -shared -Wl,-soname,libgpubootstrap.so

@@ -249,20 +249,60 @@ static inline void mulhilo_neon(uint32x4_t a, uint32x4_t b, uint32x4_t* hi, uint
   *hi = vuzp2q_u32(p_lo, p_hi);
 }
 
+static inline void philox_step_neon(uint32x4_t c[4], uint32x4_t m0, uint32x4_t m1,
+                                    uint32_t k0, uint32_t k1) {
+  uint32x4_t hi0, lo0, hi1, lo1;
+  mulhilo_neon(c[0], m0, &hi0, &lo0);
+  mulhilo_neon(c[2], m1, &hi1, &lo1);
+  c[0] = veorq_u32(veorq_u32(hi1, c[1]), vdupq_n_u32(k0));
+  c[2] = veorq_u32(veorq_u32(hi0, c[3]), vdupq_n_u32(k1));
+  c[1] = lo1;
+  c[3] = lo0;
+}
+
 static inline void philox_rounds_neon(uint32x4_t c[4], uint32_t k0, uint32_t k1, int rounds) {
   const uint32x4_t m0 = vdupq_n_u32(PHILOX_M0);
   const uint32x4_t m1 = vdupq_n_u32(PHILOX_M1);
+  if (rounds == 10) {
+    philox_step_neon(c, m0, m1, k0 + 0u * PHILOX_W0, k1 + 0u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 1u * PHILOX_W0, k1 + 1u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 2u * PHILOX_W0, k1 + 2u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 3u * PHILOX_W0, k1 + 3u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 4u * PHILOX_W0, k1 + 4u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 5u * PHILOX_W0, k1 + 5u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 6u * PHILOX_W0, k1 + 6u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 7u * PHILOX_W0, k1 + 7u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 8u * PHILOX_W0, k1 + 8u * PHILOX_W1);
+    philox_step_neon(c, m0, m1, k0 + 9u * PHILOX_W0, k1 + 9u * PHILOX_W1);
+    return;
+  }
   for (int round = 0; round < rounds; ++round) {
-    uint32x4_t hi0, lo0, hi1, lo1;
-    mulhilo_neon(c[0], m0, &hi0, &lo0);
-    mulhilo_neon(c[2], m1, &hi1, &lo1);
-    c[0] = veorq_u32(veorq_u32(hi1, c[1]), vdupq_n_u32(k0));
-    c[2] = veorq_u32(veorq_u32(hi0, c[3]), vdupq_n_u32(k1));
-    c[1] = lo1;
-    c[3] = lo0;
+    philox_step_neon(c, m0, m1, k0, k1);
     k0 += PHILOX_W0;
     k1 += PHILOX_W1;
   }
+}
+
+/* Register-only NEON Philox4x32-10 + Lemire (avoids stack store-to-load forwarding stalls). */
+static inline int philox_blocks_lemire_neon_reg(uint32_t q, uint32_t replicate, uint32_t group,
+                                                uint32_t bound, uint32_t threshold, uint32_t k0,
+                                                uint32_t k1, uint32x4_t hi_out[4]) {
+  static const uint32_t k_lanes[4] = {0u, 1u, 2u, 3u};
+  uint32x4_t c[4] = {
+      vaddq_u32(vdupq_n_u32(q), vld1q_u32(k_lanes)),
+      vdupq_n_u32(replicate),
+      vdupq_n_u32(group),
+      vdupq_n_u32(0u),
+  };
+  philox_rounds_neon(c, k0, k1, PHILOX_DEFAULT_ROUNDS);
+  const uint32x4_t vbound = vdupq_n_u32(bound);
+  uint32x4_t lo0, lo1, lo2, lo3;
+  mulhilo_neon(c[0], vbound, &hi_out[0], &lo0);
+  mulhilo_neon(c[1], vbound, &hi_out[1], &lo1);
+  mulhilo_neon(c[2], vbound, &hi_out[2], &lo2);
+  mulhilo_neon(c[3], vbound, &hi_out[3], &lo3);
+  uint32x4_t min_lo = vminq_u32(vminq_u32(lo0, lo1), vminq_u32(lo2, lo3));
+  return vminvq_u32(min_lo) < threshold;
 }
 
 static inline void philox_rounds_lanes(uint32_t q, uint32_t c1, uint32_t c2, uint32_t c3,

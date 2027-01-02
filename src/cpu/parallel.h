@@ -51,21 +51,21 @@ static inline void gb_parallel_for(int64_t total, int threads, gb_range_fn fn, v
     return;
   }
 #if defined(_OPENMP)
-  int64_t nchunks = (int64_t)nthreads;
+  int64_t nchunks = (int64_t)nthreads * 4;
   if (nchunks > total) nchunks = total;
   int64_t base = total / nchunks;
   int64_t rem = total % nchunks;
-#pragma omp parallel for schedule(static) num_threads(nthreads)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthreads)
   for (int64_t c = 0; c < nchunks; ++c) {
     int64_t lo = c * base + (c < rem ? c : rem);
     int64_t hi = lo + base + (c < rem ? 1 : 0);
     fn(lo, hi, ctx);
   }
 #elif defined(__APPLE__)
-  int64_t nchunks = (nthreads >= avail) ? ((int64_t)avail * 4) : (int64_t)nthreads;
+  int64_t nchunks = (nthreads >= avail) ? ((int64_t)avail * 8) : (int64_t)nthreads;
   if (nchunks > total) nchunks = total;
   gb_gcd_ctx_t g = {fn, ctx, total, nchunks};
-  dispatch_apply_f((size_t)nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &g,
+  dispatch_apply_f((size_t)nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &g,
                    gb_gcd_trampoline);
 #else
   (void)avail;

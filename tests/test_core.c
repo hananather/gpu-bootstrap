@@ -651,109 +651,148 @@ static int test_metal_rao_wu_and_implicit_gemm(void) {
     scale32[h] = (float)scale64[h];
   }
 
-  uint32_t B = 256, record = 64, start = 17;
-  uint32_t k0 = 0x13579BDFu, k1 = 0x2468ACE0u;
-  double* out_cpu = (double*)malloc((size_t)B * sizeof(double));
-  float* out_gpu = (float*)malloc((size_t)B * sizeof(float));
-  float* out_res = (float*)malloc((size_t)B * sizeof(float));
-  uint32_t* idx_cpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
-  uint32_t* idx_gpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
-  CHECK(out_cpu && out_gpu && out_res && idx_cpu && idx_gpu, "malloc failed");
+  /* Verify Metal Rao-Wu across all 3 dispatch regimes: simdgroup, sub4 (B>=1024), thread (B>=8192). */
+  const uint32_t rw_Bs[3] = {256u, 1050u, 8200u};
+  for (int ri = 0; ri < 3; ++ri) {
+    uint32_t B = rw_Bs[ri];
+    uint32_t record = 32u, start = 17u;
+    uint32_t k0 = 0x13579BDFu, k1 = 0x2468ACE0u;
+    double* out_cpu = (double*)malloc((size_t)B * sizeof(double));
+    float* out_gpu = (float*)malloc((size_t)B * sizeof(float));
+    float* out_res = (float*)malloc((size_t)B * sizeof(float));
+    uint32_t* idx_cpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
+    uint32_t* idx_gpu = (uint32_t*)malloc((size_t)(record * draws) * sizeof(uint32_t));
+    CHECK(out_cpu && out_gpu && out_res && idx_cpu && idx_gpu, "malloc failed");
 
-  CHECK(gb_rao_wu_cpu(y64, offset64, scale64, H, B, start, k0, k1, record, 2, out_cpu, idx_cpu) ==
-            GB_OK,
-        "CPU Rao-Wu failed");
-  double ms = 0.0;
-  CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, record, 128, out_gpu, idx_gpu,
-                        &ms) == GB_OK,
-        "gb_metal_rao_wu failed");
-  CHECK(memcmp(idx_cpu, idx_gpu, (size_t)(record * draws) * sizeof(uint32_t)) == 0,
-        "Metal GPU drawn indices differ from C CPU");
+    CHECK(gb_rao_wu_cpu(y64, offset64, scale64, H, B, start, k0, k1, record, 0, out_cpu, idx_cpu) ==
+              GB_OK,
+          "CPU Rao-Wu failed");
+    double ms = 0.0;
+    CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, record, 0, out_gpu, idx_gpu,
+                          &ms) == GB_OK,
+          "gb_metal_rao_wu failed");
+    CHECK(memcmp(idx_cpu, idx_gpu, (size_t)(record * draws) * sizeof(uint32_t)) == 0,
+          "Metal GPU drawn indices differ from C CPU");
 
-  gb_metal_rao_wu_handle_t* mh = NULL;
-  CHECK(gb_metal_rao_wu_create(y32, offset32, scale32, H, B, start, k0, k1, 128, &mh) == GB_OK &&
-            mh != NULL,
-        "gb_metal_rao_wu_create failed");
-  CHECK(gb_metal_rao_wu_run(mh, out_res, &ms) == GB_OK, "gb_metal_rao_wu_run failed");
-  gb_metal_rao_wu_destroy(mh);
+    gb_metal_rao_wu_handle_t* mh = NULL;
+    CHECK(gb_metal_rao_wu_create(y32, offset32, scale32, H, B, start, k0, k1, 0, &mh) == GB_OK &&
+              mh != NULL,
+          "gb_metal_rao_wu_create failed");
+    CHECK(gb_metal_rao_wu_run(mh, out_res, &ms) == GB_OK, "gb_metal_rao_wu_run failed");
+    gb_metal_rao_wu_destroy(mh);
 
-  double max_ref = 1e-12, max_diff = 0.0, max_res_diff = 0.0;
-  for (uint32_t b = 0; b < B; ++b) {
-    double a = fabs(out_cpu[b]);
-    double d = fabs((double)out_gpu[b] - out_cpu[b]);
-    double dr = fabs((double)out_res[b] - out_cpu[b]);
-    if (a > max_ref) max_ref = a;
-    if (d > max_diff) max_diff = d;
-    if (dr > max_res_diff) max_res_diff = dr;
+    double max_ref = 1e-12, max_diff = 0.0, max_res_diff = 0.0;
+    for (uint32_t b = 0; b < B; ++b) {
+      double a = fabs(out_cpu[b]);
+      double d = fabs((double)out_gpu[b] - out_cpu[b]);
+      double dr = fabs((double)out_res[b] - out_cpu[b]);
+      if (a > max_ref) max_ref = a;
+      if (d > max_diff) max_diff = d;
+      if (dr > max_res_diff) max_res_diff = dr;
+    }
+    CHECK(max_diff <= 1e-5 * max_ref && max_res_diff <= 1e-5 * max_ref,
+          "Metal Rao-Wu float32 mismatch vs CPU float64");
+    if (ri == 0) {
+      CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, 0, 17, out_gpu, NULL,
+                            &ms) == GB_ERR_INVALID_ARG,
+            "Metal accepted invalid threads_per_group");
+    }
+
+    free(idx_gpu);
+    free(idx_cpu);
+    free(out_res);
+    free(out_gpu);
+    free(out_cpu);
   }
-  CHECK(max_diff <= 1e-5 * max_ref && max_res_diff <= 1e-5 * max_ref,
-        "Metal Rao-Wu float32 mismatch vs CPU float64");
-  CHECK(gb_metal_rao_wu(y32, offset32, scale32, H, B, start, k0, k1, 0, 17, out_gpu, NULL, &ms) ==
-            GB_ERR_INVALID_ARG,
-        "Metal accepted invalid threads_per_group");
-
-  free(idx_gpu);
-  free(idx_cpu);
-  free(out_res);
-  free(out_gpu);
-  free(out_cpu);
   free(y32);
   free(y64);
 
-  /* 2. Metal simdgroup_matrix implicit GEMM T = W Phi parity (Poisson16/32, Rademacher, col0). */
-  uint32_t ng = 512, kg = 17, Bg = 96;
-  double* phi64 = (double*)malloc((size_t)ng * kg * sizeof(double));
-  float* phi32 = (float*)malloc((size_t)ng * kg * sizeof(float));
-  double* t_cpu = (double*)malloc((size_t)Bg * kg * sizeof(double));
-  double* t_mtl = (double*)malloc((size_t)Bg * kg * sizeof(double));
-  double* t_sh = (double*)malloc((size_t)Bg * kg * sizeof(double));
-  CHECK(phi64 && phi32 && t_cpu && t_mtl && t_sh, "malloc failed");
+  /*
+   * 2. Metal simdgroup_matrix implicit GEMM T = W Phi parity across:
+   *    - k8  (k=5,  Split-N n=4352)
+   *    - k32 (k=17, n=512 unsplit + Split-N n=4352)
+   *    - k64 (k=71, Split-N n=4352, exercises both k64 Poisson + k32 Rad + CPU SME)
+   */
+  const uint32_t cases_n[4] = {512u, 4352u, 4352u, 4352u};
+  const uint32_t cases_k[4] = {17u, 5u, 17u, 71u};
+  const uint32_t cases_B[4] = {96u, 70u, 70u, 70u};
+  for (int ci = 0; ci < 4; ++ci) {
+    uint32_t ng = cases_n[ci], kg = cases_k[ci], Bg = cases_B[ci];
+    double* phi64 = (double*)malloc((size_t)ng * kg * sizeof(double));
+    float* phi32 = (float*)malloc((size_t)ng * kg * sizeof(float));
+    double* t_cpu = (double*)malloc((size_t)Bg * kg * sizeof(double));
+    double* t_mtl = (double*)malloc((size_t)Bg * kg * sizeof(double));
+    double* t_sh = (double*)malloc((size_t)Bg * kg * sizeof(double));
+    CHECK(phi64 && phi32 && t_cpu && t_mtl && t_sh, "malloc failed");
 
-  for (size_t i = 0; i < (size_t)ng * kg; ++i) {
-    float v = (float)(2.0 * rand_uniform(&st) - 1.0);
-    phi32[i] = v;
-    phi64[i] = (double)v;
-  }
-
-  const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON, GB_WEIGHT_RADEMACHER};
-  const int bits_arr[3] = {16, 32, 16};
-  for (int s = 0; s < 3; ++s) {
-    gb_gemm_opts_t go = gb_gemm_opts_default();
-    go.scheme = schemes[s];
-    go.bits = bits_arr[s];
-    go.row0 = 13;
-    CHECK(gb_implicit_gemm_cpu(phi64, ng, kg, Bg, 2026ULL, &go, t_cpu) == GB_OK, "CPU gemm failed");
-    CHECK(gb_metal_implicit_gemm(phi32, ng, kg, Bg, 2026ULL, &go, t_mtl, &ms) == GB_OK,
-          "Metal gemm failed");
-
-    /* Sharded col0 = 0 + 256 must match unsharded Metal & CPU. */
-    go.col0 = 0;
-    go.accumulate_into_out = 0;
-    CHECK(gb_metal_implicit_gemm(phi32, 256, kg, Bg, 2026ULL, &go, t_sh, &ms) == GB_OK,
-          "Metal shard 0 failed");
-    go.col0 = 256;
-    go.accumulate_into_out = 1;
-    CHECK(gb_metal_implicit_gemm(phi32 + (size_t)256 * kg, ng - 256, kg, Bg, 2026ULL, &go, t_sh,
-                                 &ms) == GB_OK,
-          "Metal shard 1 failed");
-
-    double mr = 1e-12, md = 0.0, ms_d = 0.0;
-    for (size_t i = 0; i < (size_t)Bg * kg; ++i) {
-      double a = fabs(t_cpu[i]);
-      double d = fabs(t_mtl[i] - t_cpu[i]);
-      double ds = fabs(t_sh[i] - t_cpu[i]);
-      if (a > mr) mr = a;
-      if (d > md) md = d;
-      if (ds > ms_d) ms_d = ds;
+    for (size_t i = 0; i < (size_t)ng * kg; ++i) {
+      float v = (float)(2.0 * rand_uniform(&st) - 1.0);
+      phi32[i] = v;
+      phi64[i] = (double)v;
     }
-    CHECK(md <= 1e-5 * mr && ms_d <= 1e-5 * mr, "Metal implicit GEMM mismatch vs CPU fp64");
-  }
 
-  free(t_sh);
-  free(t_mtl);
-  free(t_cpu);
-  free(phi32);
-  free(phi64);
+    const gb_weight_scheme_t schemes[3] = {GB_WEIGHT_POISSON, GB_WEIGHT_POISSON,
+                                           GB_WEIGHT_RADEMACHER};
+    const int bits_arr[3] = {16, 32, 16};
+    for (int s = 0; s < 3; ++s) {
+      double ms = 0.0;
+      gb_gemm_opts_t go = gb_gemm_opts_default();
+      go.scheme = schemes[s];
+      go.bits = bits_arr[s];
+      go.row0 = 13;
+      CHECK(gb_implicit_gemm_cpu(phi64, ng, kg, Bg, 2026ULL, &go, t_cpu) == GB_OK,
+            "CPU gemm failed");
+      CHECK(gb_metal_implicit_gemm(phi32, ng, kg, Bg, 2026ULL, &go, t_mtl, &ms) == GB_OK,
+            "Metal gemm failed");
+
+      /* Cross-check CPU SME / NEON against explicit W * Phi on small/wide k case. */
+      if (ci == 0 && s == 0) {
+        int32_t* Wref = (int32_t*)malloc((size_t)Bg * ng * sizeof(int32_t));
+        CHECK(Wref != NULL, "malloc failed");
+        CHECK(gb_weights_cpu(ng, Bg, 2026ULL, &go, Wref) == GB_OK, "gb_weights_cpu failed");
+        for (uint32_t b = 0; b < Bg; ++b) {
+          for (uint32_t c = 0; c < kg; ++c) {
+            double ref = 0.0;
+            for (uint32_t j = 0; j < ng; ++j) {
+              ref += (double)Wref[(size_t)b * ng + j] * phi64[(size_t)j * kg + c];
+            }
+            CHECK(fabs(t_cpu[(size_t)b * kg + c] - ref) <= 1e-11 * (fabs(ref) + 1.0),
+                  "CPU SME/NEON gemm diverged from explicit W * Phi");
+          }
+        }
+        free(Wref);
+      }
+
+      /* Sharded col0 = 0 + split_n must match unsharded Metal & CPU. */
+      uint32_t split_n = (ng > 1024u) ? 2048u : 256u;
+      go.col0 = 0;
+      go.accumulate_into_out = 0;
+      CHECK(gb_metal_implicit_gemm(phi32, split_n, kg, Bg, 2026ULL, &go, t_sh, &ms) == GB_OK,
+            "Metal shard 0 failed");
+      go.col0 = (int64_t)split_n;
+      go.accumulate_into_out = 1;
+      CHECK(gb_metal_implicit_gemm(phi32 + (size_t)split_n * kg, ng - split_n, kg, Bg, 2026ULL,
+                                   &go, t_sh, &ms) == GB_OK,
+            "Metal shard 1 failed");
+
+      double mr = 1e-12, md = 0.0, ms_d = 0.0;
+      for (size_t i = 0; i < (size_t)Bg * kg; ++i) {
+        double a = fabs(t_cpu[i]);
+        double d = fabs(t_mtl[i] - t_cpu[i]);
+        double ds = fabs(t_sh[i] - t_cpu[i]);
+        if (a > mr) mr = a;
+        if (d > md) md = d;
+        if (ds > ms_d) ms_d = ds;
+      }
+      CHECK(md <= 1e-5 * mr && ms_d <= 1e-5 * mr, "Metal implicit GEMM mismatch vs CPU fp64");
+    }
+
+    free(t_sh);
+    free(t_mtl);
+    free(t_cpu);
+    free(phi32);
+    free(phi64);
+  }
   return 0;
 }
 

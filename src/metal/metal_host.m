@@ -25,10 +25,14 @@ static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 static id<MTLComputePipelineState> g_pipe_rw_thr = nil;
 static id<MTLComputePipelineState> g_pipe_rw_thr_rec = nil;
+static id<MTLComputePipelineState> g_pipe_rw_sub4 = nil;
+static id<MTLComputePipelineState> g_pipe_rw_sub4_rec = nil;
 static id<MTLComputePipelineState> g_pipe_rw_sg = nil;
 static id<MTLComputePipelineState> g_pipe_rw_sg_rec = nil;
 static id<MTLComputePipelineState> g_pipe_gemm_k8 = nil;
 static id<MTLComputePipelineState> g_pipe_gemm_k32 = nil;
+static id<MTLComputePipelineState> g_pipe_gemm_k64 = nil;
+static id<MTLComputePipelineState> g_pipe_gemm_reduce = nil;
 static char g_device_name[256] = {0};
 
 typedef struct {
@@ -43,8 +47,15 @@ typedef struct {
   uint32_t bits;
   uint32_t rounds;
   uint32_t use_comp;
-  uint32_t pad;
+  uint32_t n_chunk;
 } gb_metal_gemm_cfg_t;
+
+typedef struct {
+  uint32_t out_elems;
+  uint32_t n_splits;
+  uint32_t use_comp;
+  uint32_t pad;
+} gb_metal_reduce_cfg_t;
 
 static NSString* resolve_shader_path(NSString* filename, const char* env_var,
                                      NSString* sibling_dir) {
@@ -133,11 +144,18 @@ static void init_metal_once(void) {
           compile_pipeline(dev, rw_lib, @"rao_wu_philox_thread");
       id<MTLComputePipelineState> pipe_rw_thr_rec =
           compile_pipeline(dev, rw_lib, @"rao_wu_philox_thread_rec");
+      id<MTLComputePipelineState> pipe_rw_sub4 =
+          compile_pipeline(dev, rw_lib, @"rao_wu_philox_sub4");
+      id<MTLComputePipelineState> pipe_rw_sub4_rec =
+          compile_pipeline(dev, rw_lib, @"rao_wu_philox_sub4_rec");
       id<MTLComputePipelineState> pipe_rw_sg =
           compile_pipeline(dev, rw_lib, @"rao_wu_philox_simdgroup");
       id<MTLComputePipelineState> pipe_rw_sg_rec =
           compile_pipeline(dev, rw_lib, @"rao_wu_philox_simdgroup_rec");
-      if (!pipe_rw_thr || !pipe_rw_thr_rec || !pipe_rw_sg || !pipe_rw_sg_rec) return;
+      if (!pipe_rw_thr || !pipe_rw_thr_rec || !pipe_rw_sub4 || !pipe_rw_sub4_rec ||
+          !pipe_rw_sg || !pipe_rw_sg_rec) {
+        return;
+      }
 
       id<MTLCommandQueue> queue = [dev newCommandQueue];
       if (!queue) return;
@@ -145,6 +163,8 @@ static void init_metal_once(void) {
       /* Compile implicit GEMM MMA shader with safe math to preserve Neumaier error terms. */
       id<MTLComputePipelineState> pipe_gemm_k8 = nil;
       id<MTLComputePipelineState> pipe_gemm_k32 = nil;
+      id<MTLComputePipelineState> pipe_gemm_k64 = nil;
+      id<MTLComputePipelineState> pipe_gemm_reduce = nil;
       NSString* rw_dir = [rw_path stringByDeletingLastPathComponent];
       NSString* gemm_path = resolve_shader_path(@"implicit_gemm.metal",
                                                 "GPU_BOOTSTRAP_METAL_GEMM_SHADER", rw_dir);
@@ -172,6 +192,8 @@ static void init_metal_once(void) {
           if (gemm_lib) {
             pipe_gemm_k8 = compile_pipeline(dev, gemm_lib, @"implicit_gemm_mma_k8");
             pipe_gemm_k32 = compile_pipeline(dev, gemm_lib, @"implicit_gemm_mma_k32");
+            pipe_gemm_k64 = compile_pipeline(dev, gemm_lib, @"implicit_gemm_mma_k64");
+            pipe_gemm_reduce = compile_pipeline(dev, gemm_lib, @"implicit_gemm_reduce_splits");
           }
         }
       }
@@ -181,10 +203,14 @@ static void init_metal_once(void) {
       g_queue = queue;
       g_pipe_rw_thr = pipe_rw_thr;
       g_pipe_rw_thr_rec = pipe_rw_thr_rec;
+      g_pipe_rw_sub4 = pipe_rw_sub4;
+      g_pipe_rw_sub4_rec = pipe_rw_sub4_rec;
       g_pipe_rw_sg = pipe_rw_sg;
       g_pipe_rw_sg_rec = pipe_rw_sg_rec;
       g_pipe_gemm_k8 = pipe_gemm_k8;
       g_pipe_gemm_k32 = pipe_gemm_k32;
+      g_pipe_gemm_k64 = pipe_gemm_k64;
+      g_pipe_gemm_reduce = pipe_gemm_reduce;
       const char* name = [[dev name] UTF8String];
       if (name) {
         strncpy(g_device_name, name, sizeof(g_device_name) - 1);
@@ -232,7 +258,12 @@ static gb_status_t validate_rao_wu_metal(const float* ytilde, const uint32_t* of
 
   uint32_t tpg = *threads_per_group_io;
   if (tpg == 0) {
-    tpg = 128u <= max_safe ? 128u : max_safe;
+    /*
+     * Our Rao-Wu kernels use zero threadgroup memory and zero barriers, so
+     * 1 simdgroup per threadgroup gives finest scheduling granularity and
+     * eliminates coarse wave-tail stalls across GPU cores.
+     */
+    tpg = simd_w;
   } else if (tpg % simd_w != 0 || tpg > max_safe) {
     return GB_ERR_INVALID_ARG;
   }
@@ -260,9 +291,31 @@ static id<MTLBuffer> build_threshold_buffer(const uint32_t* offset, uint32_t H) 
   return buf;
 }
 
-static int prefer_thread_kernel(uint32_t B, uint32_t n, uint32_t H) {
+/*
+ * Choose lanes per replicate (1 = thread, 4 = sub4, 32 = simdgroup) to keep GPU
+ * cores saturated (>= 256 simdgroups) while minimizing idle tail lanes per stratum.
+ */
+static uint32_t choose_rw_subw(uint32_t B, uint32_t n, uint32_t H, uint32_t simd_w) {
   uint32_t avg_nh = (H > 0u) ? (n / H) : n;
-  return (B >= 4096u) || (B >= 512u && avg_nh < 128u);
+  if (B >= 8192u || (B >= 4096u && avg_nh < 64u)) return 1u;
+  if ((simd_w % 4u) == 0u && (B >= 1024u || (B >= 256u && avg_nh < 512u))) return 4u;
+  return 32u;
+}
+
+static id<MTLComputePipelineState> rw_pipeline_for(uint32_t sub_w, int rec) {
+  if (sub_w == 1u) return rec ? g_pipe_rw_thr_rec : g_pipe_rw_thr;
+  if (sub_w == 4u) return rec ? g_pipe_rw_sub4_rec : g_pipe_rw_sub4;
+  return rec ? g_pipe_rw_sg_rec : g_pipe_rw_sg;
+}
+
+static uint32_t rw_grid_groups(uint32_t B, uint32_t sub_w, uint32_t tpg, uint32_t sg_per_tg,
+                               uint32_t simd_w) {
+  if (sub_w == 1u) return (B + tpg - 1u) / tpg;
+  if (sub_w == 4u) {
+    uint32_t subs_per_tg = sg_per_tg * (simd_w / 4u);
+    return (B + subs_per_tg - 1u) / subs_per_tg;
+  }
+  return (B + sg_per_tg - 1u) / sg_per_tg;
 }
 
 gb_status_t gb_metal_rao_wu(const float* ytilde, const uint32_t* offset, const float* scale,
@@ -282,10 +335,9 @@ gb_status_t gb_metal_rao_wu(const float* ytilde, const uint32_t* offset, const f
   if (record > B) record = B;
   uint32_t rec_eff = (record > 0 && index != NULL && draws > 0) ? record : 0u;
 
-  int use_thr = prefer_thread_kernel(B, n, H);
-  id<MTLComputePipelineState> pipe =
-      use_thr ? (rec_eff > 0 ? g_pipe_rw_thr_rec : g_pipe_rw_thr)
-              : (rec_eff > 0 ? g_pipe_rw_sg_rec : g_pipe_rw_sg);
+  uint32_t simd_w = (uint32_t)[g_pipe_rw_sg threadExecutionWidth];
+  uint32_t sub_w = choose_rw_subw(B, n, H, simd_w);
+  id<MTLComputePipelineState> pipe = rw_pipeline_for(sub_w, rec_eff > 0);
 
   uint32_t cfg[7] = {H, start, k0, k1, draws, rec_eff, B};
   size_t idx_bytes =
@@ -324,8 +376,7 @@ gb_status_t gb_metal_rao_wu(const float* ytilde, const uint32_t* offset, const f
     [enc setBuffer:buf_index offset:0 atIndex:5];
     [enc setBuffer:buf_thr offset:0 atIndex:6];
 
-    uint32_t grid_groups = use_thr ? ((B + threads_per_group - 1u) / threads_per_group)
-                                   : ((B + sg_per_tg - 1u) / sg_per_tg);
+    uint32_t grid_groups = rw_grid_groups(B, sub_w, threads_per_group, sg_per_tg, simd_w);
     MTLSize grid = MTLSizeMake((NSUInteger)grid_groups, 1, 1);
     MTLSize tg = MTLSizeMake((NSUInteger)threads_per_group, 1, 1);
     [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
@@ -357,7 +408,7 @@ struct gb_metal_rao_wu_handle {
   uint32_t B;
   uint32_t threads_per_group;
   uint32_t grid_groups;
-  int use_thr;
+  uint32_t sub_w;
 };
 
 gb_status_t gb_metal_rao_wu_create(const float* ytilde, const uint32_t* offset, const float* scale,
@@ -380,7 +431,8 @@ gb_status_t gb_metal_rao_wu_create(const float* ytilde, const uint32_t* offset, 
   uint32_t n = offset[H];
   uint32_t draws = n - H;
   uint32_t cfg[7] = {H, start, k0, k1, draws, 0u, B};
-  int use_thr = prefer_thread_kernel(B, n, H);
+  uint32_t simd_w = (uint32_t)[g_pipe_rw_sg threadExecutionWidth];
+  uint32_t sub_w = choose_rw_subw(B, n, H, simd_w);
 
   @autoreleasepool {
     MTLResourceOptions opts = MTLResourceStorageModeShared;
@@ -412,9 +464,8 @@ gb_status_t gb_metal_rao_wu_create(const float* ytilde, const uint32_t* offset, 
     h->buf_thr = CFBridgingRetain(buf_thr);
     h->B = B;
     h->threads_per_group = threads_per_group;
-    h->use_thr = use_thr;
-    h->grid_groups = use_thr ? ((B + threads_per_group - 1u) / threads_per_group)
-                             : ((B + sg_per_tg - 1u) / sg_per_tg);
+    h->sub_w = sub_w;
+    h->grid_groups = rw_grid_groups(B, sub_w, threads_per_group, sg_per_tg, simd_w);
   }
 
   *handle_out = h;
@@ -430,7 +481,7 @@ gb_status_t gb_metal_rao_wu_run(gb_metal_rao_wu_handle_t* h, float* out_host, do
     id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
     if (!cmd || !enc) return GB_ERR_RUNTIME;
 
-    [enc setComputePipelineState:(h->use_thr ? g_pipe_rw_thr : g_pipe_rw_sg)];
+    [enc setComputePipelineState:rw_pipeline_for(h->sub_w, 0)];
     [enc setBuffer:(__bridge id<MTLBuffer>)h->buf_y offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)h->buf_offset offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)h->buf_scale offset:0 atIndex:2];
@@ -485,7 +536,8 @@ gb_status_t gb_metal_implicit_gemm(const float* phi, uint32_t n, uint32_t k, uin
   if (o.scheme == GB_WEIGHT_POISSON && o.bits != 16 && o.bits != 32) return GB_ERR_INVALID_ARG;
   if (o.rounds < 1 || o.row0 < 0 || o.col0 < 0 || (o.col0 % 128) != 0) return GB_ERR_INVALID_ARG;
 
-  if (!gb_metal_available() || g_pipe_gemm_k8 == nil || g_pipe_gemm_k32 == nil) {
+  if (!gb_metal_available() || g_pipe_gemm_k8 == nil || g_pipe_gemm_k32 == nil ||
+      g_pipe_gemm_k64 == nil || g_pipe_gemm_reduce == nil) {
     return GB_ERR_NO_DEVICE;
   }
 
@@ -497,6 +549,48 @@ gb_status_t gb_metal_implicit_gemm(const float* phi, uint32_t n, uint32_t k, uin
   }
 
   uint32_t wpb = (o.scheme == GB_WEIGHT_RADEMACHER) ? 128u : (o.bits == 32 ? 4u : 8u);
+
+  /* Select kernel geometry and Split-N factor to saturate GPU cores without wave-tail stalls. */
+  id<MTLComputePipelineState> pipe = nil;
+  uint32_t gx = 1u, gy = 1u, tg_threads = 128u;
+  if (k <= 8u) {
+    pipe = g_pipe_gemm_k8;
+    gx = (B + 63u) / 64u;
+    gy = 1u;
+    tg_threads = 128u;
+  } else if (k >= 64u && o.scheme == GB_WEIGHT_POISSON) {
+    pipe = g_pipe_gemm_k64;
+    gx = (B + 31u) / 32u;
+    gy = (k + 63u) / 64u;
+    tg_threads = 256u;
+  } else {
+    pipe = g_pipe_gemm_k32;
+    gx = (B + 31u) / 32u;
+    gy = (k + 31u) / 32u;
+    tg_threads = 128u;
+  }
+
+  uint32_t base_tgs = gx * gy;
+  uint32_t n_splits = 1u;
+  uint32_t n_chunk = n;
+  /* Target >= 512 threadgroups (~8-12 full waves on 20-40 core GPUs) to minimize wave-tail stalls. */
+  if (base_tgs < 384u && n >= 4096u && out_elems <= (size_t)UINT32_MAX / 16u) {
+    uint32_t want = (512u + base_tgs - 1u) / base_tgs;
+    uint32_t max_by_n = n / 1024u;
+    if (want > max_by_n) want = max_by_n;
+    if (want > 16u) want = 16u;
+    if (want > 1u) {
+      uint32_t chunk = ((n + want - 1u) / want + 127u) & ~127u;
+      if (chunk >= 1024u && chunk < n) {
+        uint32_t actual = (n + chunk - 1u) / chunk;
+        if (actual > 1u && (size_t)actual * out_elems <= (size_t)4u * 1024u * 1024u) {
+          n_splits = actual;
+          n_chunk = chunk;
+        }
+      }
+    }
+  }
+
   gb_metal_gemm_cfg_t cfg;
   cfg.n = n;
   cfg.k = k;
@@ -509,7 +603,7 @@ gb_status_t gb_metal_implicit_gemm(const float* phi, uint32_t n, uint32_t k, uin
   cfg.bits = (uint32_t)o.bits;
   cfg.rounds = (uint32_t)o.rounds;
   cfg.use_comp = (o.accum == GB_ACCUM_FP32) ? 0u : 1u;
-  cfg.pad = 0u;
+  cfg.n_chunk = n_chunk;
 
   @autoreleasepool {
     MTLResourceOptions res_opts = MTLResourceStorageModeShared;
@@ -518,29 +612,34 @@ gb_status_t gb_metal_implicit_gemm(const float* phi, uint32_t n, uint32_t k, uin
                                                  options:res_opts];
     id<MTLBuffer> buf_out = [g_device newBufferWithLength:(NSUInteger)(out_elems * 2u * sizeof(float))
                                                   options:res_opts];
-    if (!buf_phi || !buf_out) return GB_ERR_ALLOC;
+    id<MTLBuffer> buf_partial =
+        (n_splits > 1u)
+            ? [g_device newBufferWithLength:(NSUInteger)((size_t)n_splits * out_elems * 2u * sizeof(float))
+                                    options:MTLResourceStorageModePrivate]
+            : buf_out;
+    if (!buf_phi || !buf_out || !buf_partial) return GB_ERR_ALLOC;
 
     id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
     id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
     if (!cmd || !enc) return GB_ERR_RUNTIME;
 
-    if (k <= 8u) {
-      [enc setComputePipelineState:g_pipe_gemm_k8];
-      [enc setBuffer:buf_phi offset:0 atIndex:0];
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:buf_phi offset:0 atIndex:0];
+    [enc setBuffer:buf_partial offset:0 atIndex:1];
+    [enc setBytes:&cfg length:sizeof(cfg) atIndex:2];
+    MTLSize grid = MTLSizeMake((NSUInteger)gx, (NSUInteger)gy, (NSUInteger)n_splits);
+    MTLSize tg = MTLSizeMake((NSUInteger)tg_threads, 1, 1);
+    [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+
+    if (n_splits > 1u) {
+      gb_metal_reduce_cfg_t rcfg = {(uint32_t)out_elems, n_splits, cfg.use_comp, 0u};
+      [enc setComputePipelineState:g_pipe_gemm_reduce];
+      [enc setBuffer:buf_partial offset:0 atIndex:0];
       [enc setBuffer:buf_out offset:0 atIndex:1];
-      [enc setBytes:&cfg length:sizeof(cfg) atIndex:2];
-      MTLSize grid = MTLSizeMake((NSUInteger)((B + 31u) / 32u), 1, 1);
-      MTLSize tg = MTLSizeMake(128, 1, 1);
-      [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
-    } else {
-      [enc setComputePipelineState:g_pipe_gemm_k32];
-      [enc setBuffer:buf_phi offset:0 atIndex:0];
-      [enc setBuffer:buf_out offset:0 atIndex:1];
-      [enc setBytes:&cfg length:sizeof(cfg) atIndex:2];
-      MTLSize grid = MTLSizeMake((NSUInteger)((B + 31u) / 32u),
-                                 (NSUInteger)((k + 31u) / 32u), 1);
-      MTLSize tg = MTLSizeMake(128, 1, 1);
-      [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+      [enc setBytes:&rcfg length:sizeof(rcfg) atIndex:2];
+      uint32_t rg = ((uint32_t)out_elems + 255u) / 256u;
+      [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rg, 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     }
     [enc endEncoding];
 

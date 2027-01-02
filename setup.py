@@ -102,8 +102,16 @@ def _native_extension() -> Extension:
         link_args.append("-fopenmp")
     if is_macos:
         sources.append("src/metal/metal_host.m")
-        macros.append(("GPU_BOOTSTRAP_HAS_METAL", "1"))
-        link_args.extend(["-framework", "Metal", "-framework", "Foundation"])
+        macros.extend(
+            [
+                ("GPU_BOOTSTRAP_HAS_METAL", "1"),
+                ("GPU_BOOTSTRAP_HAS_ACCELERATE", "1"),
+                ("ACCELERATE_NEW_LAPACK", "1"),
+            ]
+        )
+        link_args.extend(
+            ["-framework", "Metal", "-framework", "Foundation", "-framework", "Accelerate"]
+        )
     else:
         link_args.append("-lm")
 

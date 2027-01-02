@@ -138,10 +138,48 @@ static void rao_wu_simd_worker(int64_t lo, int64_t hi, void* raw) {
                            : NULL;
       double lane[PHILOX_SIMD_LANES] = {0.0};
       uint32_t q = 0;
-      for (; 4ULL * ((uint64_t)q + PHILOX_SIMD_LANES) <= m; q += PHILOX_SIMD_LANES) {
-        uint32_t idx[4][PHILOX_SIMD_LANES];
-        philox_draw_simd(q, replicate, (uint32_t)h, n_h, threshold, c->k0, c->k1, idx, kept);
-        gather_add(lane, y_h, idx);
+#if defined(GB_PHILOX_NEON)
+      if (!kept) {
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        for (; 4ULL * ((uint64_t)q + 4ULL) <= m; q += 4u) {
+          uint32x4_t hi[4];
+          if (__builtin_expect(
+                  philox_blocks_lemire_neon_reg(q, replicate, (uint32_t)h, n_h, threshold,
+                                                c->k0, c->k1, hi),
+                  0)) {
+            for (int l = 0; l < 4; ++l) {
+              uint32_t tmp[4];
+              scalar_block(q + (uint32_t)l, 4, replicate, (uint32_t)h, n_h, threshold, c->k0,
+                           c->k1, tmp);
+              double sum_l = (y_h[tmp[0]] + y_h[tmp[1]]) + (y_h[tmp[2]] + y_h[tmp[3]]);
+              if (l == 0) s0 += sum_l;
+              else if (l == 1) s1 += sum_l;
+              else if (l == 2) s2 += sum_l;
+              else s3 += sum_l;
+            }
+          } else {
+            s0 += (y_h[vgetq_lane_u32(hi[0], 0)] + y_h[vgetq_lane_u32(hi[1], 0)]) +
+                  (y_h[vgetq_lane_u32(hi[2], 0)] + y_h[vgetq_lane_u32(hi[3], 0)]);
+            s1 += (y_h[vgetq_lane_u32(hi[0], 1)] + y_h[vgetq_lane_u32(hi[1], 1)]) +
+                  (y_h[vgetq_lane_u32(hi[2], 1)] + y_h[vgetq_lane_u32(hi[3], 1)]);
+            s2 += (y_h[vgetq_lane_u32(hi[0], 2)] + y_h[vgetq_lane_u32(hi[1], 2)]) +
+                  (y_h[vgetq_lane_u32(hi[2], 2)] + y_h[vgetq_lane_u32(hi[3], 2)]);
+            s3 += (y_h[vgetq_lane_u32(hi[0], 3)] + y_h[vgetq_lane_u32(hi[1], 3)]) +
+                  (y_h[vgetq_lane_u32(hi[2], 3)] + y_h[vgetq_lane_u32(hi[3], 3)]);
+          }
+        }
+        lane[0] = s0;
+        lane[1] = s1;
+        lane[2] = s2;
+        lane[3] = s3;
+      } else
+#endif
+      {
+        for (; 4ULL * ((uint64_t)q + PHILOX_SIMD_LANES) <= m; q += PHILOX_SIMD_LANES) {
+          uint32_t idx[4][PHILOX_SIMD_LANES];
+          philox_draw_simd(q, replicate, (uint32_t)h, n_h, threshold, c->k0, c->k1, idx, kept);
+          gather_add(lane, y_h, idx);
+        }
       }
       double part = 0.0;
       for (int l = 0; l < PHILOX_SIMD_LANES; ++l) part += lane[l];
