@@ -230,40 +230,56 @@ static void iid_simd_worker(int64_t lo, int64_t hi, void* raw) {
         lane[0][2] = a2;
         lane[0][3] = a3;
       } else {
+        float64x2_t sxy0 = vdupq_n_f64(0.0), sxy1 = vdupq_n_f64(0.0);
+        float64x2_t sxy2 = vdupq_n_f64(0.0), sxy3 = vdupq_n_f64(0.0);
+        float64x2_t sq0 = vdupq_n_f64(0.0), sq1 = vdupq_n_f64(0.0);
+        float64x2_t sq2 = vdupq_n_f64(0.0), sq3 = vdupq_n_f64(0.0);
+        double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
         for (; 4ULL * ((uint64_t)q + 4ULL) <= m; q += 4u) {
           uint32x4_t hi[4];
           if (__builtin_expect(
                   philox_blocks_lemire_neon_reg(q, replicate, (uint32_t)r, m, ctx->threshold,
                                                 ctx->k0, ctx->k1, hi),
                   0)) {
-            uint32_t idx[4][4];
             for (int l = 0; l < 4; ++l) {
               uint32_t tmp[4];
               scalar_block(q + (uint32_t)l, 4, replicate, (uint32_t)r, m, ctx->threshold, ctx->k0,
                            ctx->k1, tmp);
-              for (int e = 0; e < 4; ++e) idx[e][l] = tmp[e];
+              for (int e = 0; e < 4; ++e) {
+                float64x2_t v = vcvt_f64_f32(vld1_f32(f + 2 * (int64_t)tmp[e]));
+                double prod = vgetq_lane_f64(v, 0) * vgetq_lane_f64(v, 1);
+                if (l == 0) { sxy0 = vaddq_f64(sxy0, v); sq0 = vfmaq_f64(sq0, v, v); c0 += prod; }
+                else if (l == 1) { sxy1 = vaddq_f64(sxy1, v); sq1 = vfmaq_f64(sq1, v, v); c1 += prod; }
+                else if (l == 2) { sxy2 = vaddq_f64(sxy2, v); sq2 = vfmaq_f64(sq2, v, v); c2 += prod; }
+                else { sxy3 = vaddq_f64(sxy3, v); sq3 = vfmaq_f64(sq3, v, v); c3 += prod; }
+              }
             }
-            gather_moments(lane, f, 2, idx);
           } else {
             for (int e = 0; e < 4; ++e) {
-              uint32_t i0 = vgetq_lane_u32(hi[e], 0);
-              uint32_t i1 = vgetq_lane_u32(hi[e], 1);
-              uint32_t i2 = vgetq_lane_u32(hi[e], 2);
-              uint32_t i3 = vgetq_lane_u32(hi[e], 3);
-              uint32_t ids[4] = {i0, i1, i2, i3};
-              for (int l = 0; l < 4; ++l) {
-                int64_t pos = 2 * (int64_t)ids[l];
-                double x = (double)f[pos];
-                double y = (double)f[pos + 1];
-                lane[0][l] += x;
-                lane[1][l] += y;
-                lane[2][l] += x * x;
-                lane[3][l] += y * y;
-                lane[4][l] += x * y;
-              }
+              float64x2_t v0 = vcvt_f64_f32(vld1_f32(f + 2 * (int64_t)vgetq_lane_u32(hi[e], 0)));
+              float64x2_t v1 = vcvt_f64_f32(vld1_f32(f + 2 * (int64_t)vgetq_lane_u32(hi[e], 1)));
+              float64x2_t v2 = vcvt_f64_f32(vld1_f32(f + 2 * (int64_t)vgetq_lane_u32(hi[e], 2)));
+              float64x2_t v3 = vcvt_f64_f32(vld1_f32(f + 2 * (int64_t)vgetq_lane_u32(hi[e], 3)));
+              sxy0 = vaddq_f64(sxy0, v0); sq0 = vfmaq_f64(sq0, v0, v0);
+              c0 += vgetq_lane_f64(v0, 0) * vgetq_lane_f64(v0, 1);
+              sxy1 = vaddq_f64(sxy1, v1); sq1 = vfmaq_f64(sq1, v1, v1);
+              c1 += vgetq_lane_f64(v1, 0) * vgetq_lane_f64(v1, 1);
+              sxy2 = vaddq_f64(sxy2, v2); sq2 = vfmaq_f64(sq2, v2, v2);
+              c2 += vgetq_lane_f64(v2, 0) * vgetq_lane_f64(v2, 1);
+              sxy3 = vaddq_f64(sxy3, v3); sq3 = vfmaq_f64(sq3, v3, v3);
+              c3 += vgetq_lane_f64(v3, 0) * vgetq_lane_f64(v3, 1);
             }
           }
         }
+        lane[0][0] = vgetq_lane_f64(sxy0, 0); lane[1][0] = vgetq_lane_f64(sxy0, 1);
+        lane[0][1] = vgetq_lane_f64(sxy1, 0); lane[1][1] = vgetq_lane_f64(sxy1, 1);
+        lane[0][2] = vgetq_lane_f64(sxy2, 0); lane[1][2] = vgetq_lane_f64(sxy2, 1);
+        lane[0][3] = vgetq_lane_f64(sxy3, 0); lane[1][3] = vgetq_lane_f64(sxy3, 1);
+        lane[2][0] = vgetq_lane_f64(sq0, 0);  lane[3][0] = vgetq_lane_f64(sq0, 1);
+        lane[2][1] = vgetq_lane_f64(sq1, 0);  lane[3][1] = vgetq_lane_f64(sq1, 1);
+        lane[2][2] = vgetq_lane_f64(sq2, 0);  lane[3][2] = vgetq_lane_f64(sq2, 1);
+        lane[2][3] = vgetq_lane_f64(sq3, 0);  lane[3][3] = vgetq_lane_f64(sq3, 1);
+        lane[4][0] = c0; lane[4][1] = c1; lane[4][2] = c2; lane[4][3] = c3;
       }
     } else
 #endif

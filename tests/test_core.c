@@ -745,21 +745,40 @@ static int test_metal_rao_wu_and_implicit_gemm(void) {
       CHECK(gb_metal_implicit_gemm(phi32, ng, kg, Bg, 2026ULL, &go, t_mtl, &ms) == GB_OK,
             "Metal gemm failed");
 
-      /* Cross-check CPU SME / NEON against explicit W * Phi on small/wide k case. */
+      /* Cross-check CPU SME / NEON (fp64 + compensated fp32 + fp16-split) against explicit W * Phi. */
       if (ci == 0 && s == 0) {
         int32_t* Wref = (int32_t*)malloc((size_t)Bg * ng * sizeof(int32_t));
-        CHECK(Wref != NULL, "malloc failed");
+        double* t_comp = (double*)malloc((size_t)Bg * kg * sizeof(double));
+        double* t_split = (double*)malloc((size_t)Bg * kg * sizeof(double));
+        CHECK(Wref != NULL && t_comp != NULL && t_split != NULL, "malloc failed");
         CHECK(gb_weights_cpu(ng, Bg, 2026ULL, &go, Wref) == GB_OK, "gb_weights_cpu failed");
+        gb_gemm_opts_t gc = go;
+        gc.accum = GB_ACCUM_COMPENSATED;
+        gc.block_n = 128;
+        CHECK(gb_implicit_gemm_cpu(phi64, ng, kg, Bg, 2026ULL, &gc, t_comp) == GB_OK,
+              "CPU compensated gemm failed");
+        gc.simulate_fp16_split = 1;
+        CHECK(gb_implicit_gemm_cpu(phi64, ng, kg, Bg, 2026ULL, &gc, t_split) == GB_OK,
+              "CPU fp16-split compensated gemm failed");
+        double mr_c = 1e-12, md_c = 0.0, md_s = 0.0;
         for (uint32_t b = 0; b < Bg; ++b) {
           for (uint32_t c = 0; c < kg; ++c) {
             double ref = 0.0;
             for (uint32_t j = 0; j < ng; ++j) {
               ref += (double)Wref[(size_t)b * ng + j] * phi64[(size_t)j * kg + c];
             }
-            CHECK(fabs(t_cpu[(size_t)b * kg + c] - ref) <= 1e-11 * (fabs(ref) + 1.0),
+            size_t idx = (size_t)b * kg + c;
+            CHECK(fabs(t_cpu[idx] - ref) <= 1e-11 * (fabs(ref) + 1.0),
                   "CPU SME/NEON gemm diverged from explicit W * Phi");
+            if (fabs(ref) > mr_c) mr_c = fabs(ref);
+            if (fabs(t_comp[idx] - ref) > md_c) md_c = fabs(t_comp[idx] - ref);
+            if (fabs(t_split[idx] - ref) > md_s) md_s = fabs(t_split[idx] - ref);
           }
         }
+        CHECK(md_c <= 1e-5 * mr_c && md_s <= 1e-5 * mr_c,
+              "CPU compensated/fp16-split SME gemm mismatch vs exact fp64");
+        free(t_split);
+        free(t_comp);
         free(Wref);
       }
 

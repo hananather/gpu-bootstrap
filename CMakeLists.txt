@@ -55,8 +55,14 @@ endif()
 target_link_libraries(gpubootstrap PRIVATE m)
 
 if(APPLE)
-  target_compile_definitions(gpubootstrap PRIVATE GPU_BOOTSTRAP_HAS_METAL=1)
-  target_link_libraries(gpubootstrap PRIVATE "-framework Metal" "-framework Foundation")
+  target_compile_definitions(gpubootstrap PRIVATE
+    GPU_BOOTSTRAP_HAS_METAL=1
+    GPU_BOOTSTRAP_HAS_ACCELERATE=1
+    ACCELERATE_NEW_LAPACK=1
+  )
+  target_link_libraries(gpubootstrap PRIVATE
+    "-framework Metal" "-framework Foundation" "-framework Accelerate"
+  )
 endif()
 
 if(GPU_BOOTSTRAP_CUDA)
